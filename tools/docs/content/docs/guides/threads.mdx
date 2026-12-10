@@ -123,7 +123,7 @@ let task = thread.spawn(func() -> int => 6 * 7)
 print(await task)
 ```
 
-The task's type follows the lambda's result, as for an async function: a lambda without one gives a `Task<void>`.
+The task's type follows the lambda's result, as for an async function: a lambda without one gives a `Task<void>`. A lambda that throws gives a `ThrowingTask`, whose error arrives where it is awaited, as an [async function's](/docs/language/errors#async-functions) does.
 
 ## Mapping over a list in parallel
 
@@ -137,6 +137,8 @@ let lengths = thread.parallelMap(words, func(s: str) -> int => s.len())
 print(lengths)
 print(thread.cpuCount() >= 1)
 ```
+
+When `f` throws, so does `parallelMap`: the first error in the items' order, once that item's task is done (`try thread.parallelMap(lines, parseLine)`).
 
 `thread.cpuCount()` is the number of processors the program can use.
 

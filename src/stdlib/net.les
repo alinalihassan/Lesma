@@ -1,6 +1,6 @@
 // TCP sockets (client and server) and host name resolution, on the C socket API. macOS and Linux
 // lay some structs out differently and number some constants differently; `platform.os` picks,
-// while compiling.
+// while compiling. An operation that fails throws a `NetError`.
 import platform
 from platform import OS
 
@@ -41,6 +41,36 @@ func extern signal(sig: int32, handler: *int8) -> *int8
 func extern free(ptr: *int8)
 
 func extern poll(fds: *int8, count: int, timeoutMs: int32) -> int32
+
+func extern strerror(code: int32) -> cstr
+
+// errno's address: `__error` on macOS, `__errno_location` on Linux.
+func extern __error() -> *int32
+
+func extern __errno_location() -> *int32
+
+func lastErrno() -> int {
+  if platform.os == OS.MacOS {
+    return *__error() as int
+  }
+  return *__errno_location() as int
+}
+
+// EAGAIN / EWOULDBLOCK: what a read or write that ran out of its timeout (SO_RCVTIMEO,
+// SO_SNDTIMEO) fails with.
+func isTimeout(code: int) -> bool {
+  if platform.os == OS.MacOS {
+    return code == 35
+  }
+  return code == 11
+}
+
+// The error for the socket call that just failed: what was being done, then the operating
+// system's reason (read errno before anything else can change it).
+func lastError(doing: str) -> NetError {
+  let code = lastErrno()
+  return NetError("${doing}: ${str(strerror(code as int32))}", isTimeout(code))
+}
 
 var sigpipeIgnored: bool = false
 
@@ -101,7 +131,7 @@ func addressPort(addr: *int8) -> int {
 }
 
 // getaddrinfo for TCP; passive is for bind. The caller frees the list with freeaddrinfo.
-func lookup(host: str, port: int, passive: bool) -> Result<int, NetError> {
+func lookup(host: str, port: int, passive: bool) throws NetError -> int {
   var hints = calloc(64, 1)
   writeInt32(hints, 8, 1)
   if passive {
@@ -115,10 +145,9 @@ func lookup(host: str, port: int, passive: bool) -> Result<int, NetError> {
   let code = getaddrinfo(node, "${port}".cstr(), hints, &list)
   free(hints)
   if code != 0 as int32 {
-    return Result<int, NetError>
-      .Err(NetError("Cannot resolve '${host}': ${str(gai_strerror(code))}"))
+    throw NetError("cannot resolve '${host}': ${str(gai_strerror(code))}")
   }
-  return Result<int, NetError>.Ok(list)
+  return list
 }
 
 func setTimeoutOption(fd: int32, seconds: float) -> bool {
@@ -145,14 +174,9 @@ func setTimeoutOption(fd: int32, seconds: float) -> bool {
   return ok
 }
 
-func openConnection(host: str, port: int, timeout: float) -> Result<int, NetError> {
-  let found = lookup(host, port, false)
-  let list = match found {
-    Ok(value) => value
-    Err(err) => {
-      return Result<int, NetError>.Err(err)
-    }
-  }
+func openConnection(host: str, port: int, timeout: float) throws NetError -> int {
+  let list = try lookup(host, port, false)
+  var failure = NetError("cannot connect to ${host}:${port}: no address")
   var info: *int8 = list as *int8
   var fd: int32 = -1 as int32
   // Try each address (IPv6 and IPv4) until one accepts.
@@ -170,28 +194,39 @@ func openConnection(host: str, port: int, timeout: float) -> Result<int, NetErro
         fd = candidate
         break
       }
+      failure = lastError("cannot connect to ${host}:${port}")
       close(candidate)
+    } else {
+      failure = lastError("cannot connect to ${host}:${port}")
     }
     info = readPointer(info, 40)
   }
   freeaddrinfo(list as *int8)
   if fd < 0 as int32 {
-    return Result<int, NetError>.Err(NetError("Cannot connect to ${host}:${port}"))
+    throw failure
   }
-  return Result<int, NetError>.Ok(fd as int)
+  return fd as int
 }
 
 /**
- * A network operation that failed, with a human-readable reason.
+ * A network operation that failed: `message()` says what was being done and why, e.g. "cannot
+ * connect to 127.0.0.1:1: Connection refused".
  */
-export class NetError impl Display {
-  var message: str
+export class NetError impl Error, Display {
+  /** The whole message. */
+  let reason: str
+  /** Whether the operation ran out of its timeout (`setTimeout`, or `connect`'s timeout). */
+  let timedOut: bool
 
-  func new(message: str) {
-    self.message = message
+  func new(reason: str, timedOut: bool = false) {
+    self.reason = reason
+    self.timedOut = timedOut
+  }
+  func message() -> str {
+    return self.reason
   }
   func str() -> str {
-    return self.message
+    return self.reason
   }
 }
 
@@ -230,11 +265,11 @@ export class TcpStream impl Display {
   /**
    * Sends all of data.
    *
-   * @returns False if the connection failed (closed by the peer, timed out).
+   * @throws NetError If the connection is closed or failed (the peer went away, timed out).
    */
-  func write(data: str) -> bool {
+  func write(data: str) throws NetError {
     if not self.open {
-      return false
+      throw NetError("cannot write: the connection is closed")
     }
     var sent: int = 0
     let n = data.len()
@@ -242,25 +277,24 @@ export class TcpStream impl Display {
     while sent < n {
       let wrote = send(self.fd, (base + sent) as cstr, n - sent, 0 as int32)
       if wrote <= 0 {
-        return false
+        throw lastError("cannot write")
       }
       sent += wrote
     }
-    return true
   }
 
   /**
    * Sends bytes (the `list<uint8>` form of `write`).
    *
-   * @returns False if the connection is closed or the peer went away.
+   * @throws NetError If the connection is closed or failed.
    */
-  func writeBytes(bytes: list<uint8>) -> bool {
+  func writeBytes(bytes: list<uint8>) throws NetError {
     if not self.open {
-      return false
+      throw NetError("cannot write: the connection is closed")
     }
     let n = bytes.len()
     if n == 0 {
-      return true
+      return
     }
     let buffer = calloc(n, 1)
     let base = buffer as int
@@ -270,27 +304,37 @@ export class TcpStream impl Display {
       i += 1
     }
     var sent: int = 0
-    var ok = true
+    var failure: NetError? = null
     while sent < n {
       let wrote = send(self.fd, (base + sent) as cstr, n - sent, 0 as int32)
       if wrote <= 0 {
-        ok = false
+        failure = lastError("cannot write")
         break
       }
       sent += wrote
     }
     free(buffer)
-    return ok
+    if failure is not null {
+      throw failure
+    }
   }
 
   // One recv of at most maxBytes, appended to pending: the number of bytes received, 0 at the
-  // end of the stream, -1 on error or timeout.
-  private func receiveMore(maxBytes: int) -> int {
-    if not self.open or maxBytes <= 0 {
-      return -1
+  // end of the stream.
+  private func receiveMore(maxBytes: int) throws NetError -> int {
+    if not self.open {
+      throw NetError("cannot read: the connection is closed")
+    }
+    if maxBytes <= 0 {
+      throw NetError("cannot read: maxBytes must be positive")
     }
     let buffer = calloc(maxBytes, 1)
     let got = recv(self.fd, buffer as cstr, maxBytes, 0 as int32)
+    if got < 0 {
+      let failure = lastError("cannot read")
+      free(buffer)
+      throw failure
+    }
     let base = buffer as int
     var i: int = 0
     while i < got {
@@ -298,9 +342,6 @@ export class TcpStream impl Display {
       i += 1
     }
     free(buffer)
-    if got < 0 {
-      return -1
-    }
     return got
   }
 
@@ -312,13 +353,10 @@ export class TcpStream impl Display {
   }
 
   // Pending bytes, or what one recv brings when there are none: up to maxBytes; empty at the end
-  // of the stream; null on error or timeout.
-  private func nextBytes(maxBytes: int) -> list<uint8>? {
+  // of the stream.
+  private func nextBytes(maxBytes: int) throws NetError -> list<uint8> {
     if self.pending.len() == 0 {
-      let got = self.receiveMore(maxBytes)
-      if got < 0 {
-        return null
-      }
+      try self.receiveMore(maxBytes)
     }
     var n = self.pending.len()
     if maxBytes < n {
@@ -330,32 +368,31 @@ export class TcpStream impl Display {
   /**
    * Reads what is available, up to maxBytes, waiting for at least one byte.
    *
-   * @returns The text read; "" when the peer closed the connection; null on error or timeout.
+   * @returns The text read; "" when the peer closed the connection.
+   * @throws NetError On an error or timeout.
    */
-  func read(maxBytes: int) -> str? {
-    let bytes = self.nextBytes(maxBytes)
-    if bytes is null {
-      return null
-    }
-    return textOfBytes(bytes)
+  func read(maxBytes: int) throws NetError -> str {
+    return textOfBytes(try self.nextBytes(maxBytes))
   }
 
   /**
    * Reads what is available as bytes, up to maxBytes, waiting for at least one (the
    * `list<uint8>` form of `read`).
    *
-   * @returns The bytes; empty when the peer closed the connection; null on error or timeout.
+   * @returns The bytes; empty when the peer closed the connection.
+   * @throws NetError On an error or timeout.
    */
-  func readBytes(maxBytes: int) -> list<uint8>? {
-    return self.nextBytes(maxBytes)
+  func readBytes(maxBytes: int) throws NetError -> list<uint8> {
+    return try self.nextBytes(maxBytes)
   }
 
   /**
    * Reads one line, without its "\n" or "\r\n".
    *
-   * @returns The line, or null at the end of the stream (or on error) with nothing left.
+   * @returns The line, or null at the end of the stream with nothing left.
+   * @throws NetError On an error or timeout.
    */
-  func readLine() -> str? {
+  func readLine() throws NetError -> str? {
     while true {
       let at = self.pending.indexOf(10)
       if at is not null {
@@ -366,7 +403,7 @@ export class TcpStream impl Display {
         }
         return line
       }
-      if self.receiveMore(65536) <= 0 {
+      if (try self.receiveMore(65536)) == 0 {
         if self.pending.len() == 0 {
           return null
         }
@@ -376,20 +413,35 @@ export class TcpStream impl Display {
     return null
   }
 
-  /** Reads until the peer closes the connection. */
-  func readAll() -> str {
-    return textOfBytes(self.readAllBytes())
+  /**
+   * Reads until the peer closes the connection.
+   *
+   * @throws NetError On an error or timeout.
+   */
+  func readAll() throws NetError -> str {
+    return textOfBytes(try self.readAllBytes())
   }
 
-  /** Reads bytes until the peer closes the connection. */
-  func readAllBytes() -> list<uint8> {
-    while self.receiveMore(65536) > 0 {}
+  /**
+   * Reads bytes until the peer closes the connection.
+   *
+   * @throws NetError On an error or timeout.
+   */
+  func readAllBytes() throws NetError -> list<uint8> {
+    while (try self.receiveMore(65536)) > 0 {}
     return self.takePending(self.pending.len())
   }
 
-  /** Sets a timeout in seconds for reads and writes (0 waits forever). */
-  func setTimeout(seconds: float) -> bool {
-    return setTimeoutOption(self.fd, seconds)
+  /**
+   * Sets a timeout in seconds for reads and writes (0 waits forever): one that runs out throws
+   * a NetError whose `timedOut` is true.
+   *
+   * @throws NetError If the socket does not take it (the connection is closed).
+   */
+  func setTimeout(seconds: float) throws NetError {
+    if not setTimeoutOption(self.fd, seconds) {
+      throw lastError("cannot set the timeout")
+    }
   }
 
   /** Stops sending (the peer then reads end of stream) but keeps reading. */
@@ -458,24 +510,27 @@ export class TcpListener impl Display {
   /**
    * Waits for the next connection.
    *
-   * @returns The connection, or null if the listener is closed or failed, or no connection came
-   *   within the timeout (`setTimeout`).
+   * @throws NetError If the listener is closed or failed, or no connection came within the
+   *   timeout (`setTimeout`; the error's `timedOut` is then true).
    */
-  func accept() -> TcpStream? {
+  func accept() throws NetError -> TcpStream {
     if not self.open {
-      return null
+      throw NetError("cannot accept: the listener is closed")
     }
     if self.seconds > 0.0 and not self.waitReadable() {
-      return null
+      throw NetError("cannot accept: no connection within ${self.seconds} s", true)
     }
     let fd = accept(self.fd, 0 as *int8, 0 as *int8)
     if fd < 0 as int32 {
-      return null
+      throw lastError("cannot accept")
     }
     return TcpStream(fd as int)
   }
 
-  /** Sets how many seconds `accept()` waits for a connection (0, the default, waits forever). */
+  /**
+   * Sets how many seconds `accept()` waits for a connection (0, the default, waits forever)
+   * before it throws.
+   */
   func setTimeout(seconds: float) {
     self.seconds = seconds
   }
@@ -515,17 +570,12 @@ export class TcpListener impl Display {
 /**
  * The addresses a host name resolves to (IPv4 and IPv6, no duplicates).
  *
- * @returns The numeric addresses, or an empty list if the name does not resolve.
+ * @returns The numeric addresses.
+ * @throws NetError If the name does not resolve.
  */
-export func resolve(host: str) -> list<str> {
+export func resolve(host: str) throws NetError -> list<str> {
   var out: list<str> = []
-  let found = lookup(host, 0, false)
-  let list = match found {
-    Ok(value) => value
-    Err(_) => {
-      return out
-    }
-  }
+  let list = try lookup(host, 0, false)
   var info: *int8 = list as *int8
   while info as int != 0 {
     let address = formatAddress(readInt32(info, 4), addrinfoAddress(info))
@@ -543,37 +593,29 @@ export func resolve(host: str) -> list<str> {
  *
  * @param timeout Seconds that the connect and every later read and write may take; 0 (the
  *   default) waits forever.
- * @returns The connection, or why it failed.
+ * @throws NetError If the name does not resolve or no address accepts the connection.
  */
-export func connect(host: str, port: int, timeout: float = 0.0) -> Result<TcpStream, NetError> {
-  let opened = openConnection(host, port, timeout)
-  return match opened {
-    Ok(fd) => Result<TcpStream, NetError>.Ok(TcpStream(fd))
-    Err(err) => Result<TcpStream, NetError>.Err(err)
-  }
+export func connect(host: str, port: int, timeout: float = 0.0) throws NetError -> TcpStream {
+  return TcpStream(try openConnection(host, port, timeout))
 }
 
 /**
  * Listens for TCP connections on host:port. Host "" or "0.0.0.0" means every interface; port 0
  * picks a free port (read it back with `port()`).
+ *
+ * @throws NetError If the name does not resolve or the address cannot be bound (in use).
  */
-export func listen(host: str, port: int) -> Result<TcpListener, NetError> {
-  let found = lookup(host, port, true)
-  let list = match found {
-    Ok(value) => value
-    Err(err) => {
-      return Result<TcpListener, NetError>.Err(err)
-    }
-  }
-  let info = list as *int8
+export func listen(host: str, port: int) throws NetError -> TcpListener {
+  let info = (try lookup(host, port, true)) as *int8
   let fd = socket(
     readInt32(info, 4) as int32,
     readInt32(info, 8) as int32,
     readInt32(info, 12) as int32,
   )
   if fd < 0 as int32 {
+    let failure = lastError("cannot create a socket")
     freeaddrinfo(info)
-    return Result<TcpListener, NetError>.Err(NetError("Cannot create a socket"))
+    throw failure
   }
   var reuse = calloc(4, 1)
   writeInt32(reuse, 0, 1)
@@ -586,8 +628,9 @@ export func listen(host: str, port: int) -> Result<TcpListener, NetError> {
   let bound = bind(fd, addrinfoAddress(info), readInt32(info, 16) as uint32)
   freeaddrinfo(info)
   if bound != 0 as int32 or listen(fd, 128 as int32) != 0 as int32 {
+    let failure = lastError("cannot listen on ${host}:${port}")
     close(fd)
-    return Result<TcpListener, NetError>.Err(NetError("Cannot listen on ${host}:${port}"))
+    throw failure
   }
-  return Result<TcpListener, NetError>.Ok(TcpListener(fd as int))
+  return TcpListener(fd as int)
 }

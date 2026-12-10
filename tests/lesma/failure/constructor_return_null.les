@@ -1,0 +1,13 @@
+class Port {
+  let number: int
+
+  // Only a `new?` may give no object.
+  func new(number: int) {
+    if number < 1 {
+      return null
+    }
+    self.number = number
+  }
+}
+
+print(Port(80).number)

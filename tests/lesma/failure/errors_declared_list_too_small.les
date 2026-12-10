@@ -1,0 +1,25 @@
+class A impl Error {
+  func message() -> str {
+    return "a"
+  }
+}
+
+class B impl Error {
+  func message() -> str {
+    return "b"
+  }
+}
+
+func both(first: bool) throws {
+  if first {
+    throw A()
+  }
+  throw B()
+}
+
+// `both` can throw a B, which the declaration leaves out.
+func onlyA() throws A {
+  try both(true)
+}
+
+try? onlyA()

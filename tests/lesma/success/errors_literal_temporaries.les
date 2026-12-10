@@ -1,0 +1,49 @@
+// Values an expression made before a later part of it throws are released: list, dict and
+// tuple literals, and string interpolation.
+class C {
+  static var live: int = 0
+  let n: int
+
+  func new(n: int) {
+    self.n = n
+    C.live += 1
+  }
+  func deinit() {
+    C.live -= 1
+  }
+}
+
+class Boom impl Error {
+  func message() -> str {
+    return "boom"
+  }
+}
+
+func make(n: int) throws Boom -> C {
+  if n > 2 {
+    throw Boom()
+  }
+  return C(n)
+}
+
+func text(n: int) throws Boom -> str {
+  return "v${(try make(n)).n}"
+}
+
+func run() {
+  let a = try? [try make(1), try make(2), try make(3)]
+  let b = try? {"x": try make(1), "y": try make(9)}
+  let c = try? (try make(1), try make(2), try make(5))
+  let d = try? "a ${try text(1)} b ${try text(2)} c ${try text(7)}"
+  let ok = try? [try make(1), try make(2)]
+  let okd = try? {"x": try make(1), "y": try make(2)}
+  let oks = try? "a ${try text(1)} b ${try text(2)}"
+  print(a is null and b is null and c is null and d is null)
+  print((ok ?? []).len())
+  print((okd ?? {}).len())
+  print(oks)
+}
+run()
+if C.live != 0 {
+  exit(1)
+}

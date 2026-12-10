@@ -8,7 +8,7 @@ func check(cond: bool, code: int) {
 }
 
 func found(pattern: str, text: str) -> str {
-  let m = regex.search(pattern, text)
+  let m = try! regex.search(pattern, text)
   if m is not null {
     return m.text()
   }
@@ -17,7 +17,7 @@ func found(pattern: str, text: str) -> str {
 
 // "start:end" of every group of the first match ("none" when nothing matches).
 func spans(pattern: str, text: str) -> str {
-  let m = regex.search(pattern, text)
+  let m = try! regex.search(pattern, text)
   if m is null {
     return "none"
   }
@@ -31,7 +31,7 @@ func spans(pattern: str, text: str) -> str {
 }
 
 // Numbered groups.
-let date = regex.search("(\\d{4})-(\\d\\d)-(\\d\\d)", "due 2024-05-17!")
+let date = try regex.search("(\\d{4})-(\\d\\d)-(\\d\\d)", "due 2024-05-17!")
 if date is null {
   exit(1)
 }
@@ -49,7 +49,7 @@ let parts = date.groups()
 check(parts.len() == 3 and parts[0] == "2024" and parts[2] == "17", 9)
 
 // Groups that do not take part are null.
-let optional = regex.search("(a)|(b)", "b")
+let optional = try regex.search("(a)|(b)", "b")
 if optional is null {
   exit(10)
 }
@@ -69,7 +69,7 @@ check(spans("(ab){0,2}c", "ababababc") == "4:9 6:8", 19)
 check(spans("(\\w)+", "abc") == "0:3 2:3", 20)
 
 // Named groups: (?<name>...) and (?P<name>...).
-let named = regex.search("(?<year>\\d{4})/(?P<month>\\d\\d)", "on 2023/11")
+let named = try regex.search("(?<year>\\d{4})/(?P<month>\\d\\d)", "on 2023/11")
 if named is null {
   exit(21)
 }
@@ -98,29 +98,28 @@ check(found("(a+)+b", "aaab") == "aaab", 39)
 check(found("(foo|foobar)(bar)?baz", "foobarbaz") == "foobarbaz", 40)
 
 // prefixMatch is anchored at the start; fullMatch must cover the whole text.
-let word = regex.compile("[a-z]+").unwrap()
-if word is null {
-  exit(41)
-}
+let word = try regex.compile("[a-z]+")
 let head = word.prefixMatch("hello world")
 check(head is not null and head.text() == "hello", 42)
 check(word.prefixMatch(" hello") is null, 43)
 check(word.fullMatch("hello") is not null and word.fullMatch("hello world") is null, 44)
-let alternatives = regex.compile("a|ab").unwrap()
-if alternatives is null {
-  exit(45)
-}
+let alternatives = try regex.compile("a|ab")
 // fullMatch backtracks into the second alternative to reach the end.
 let whole = alternatives.fullMatch("ab")
 check(whole is not null and whole.text() == "ab", 46)
-check(regex.fullMatch("\\d+", "123") is not null and regex.fullMatch("\\d+", "123x") is null, 47)
-check(regex.prefixMatch("\\d+", "12x") is not null and regex.prefixMatch("\\d+", "x12") is null, 48)
+check(
+  (try regex.fullMatch("\\d+", "123")) is not null
+    and (try regex.fullMatch("\\d+", "123x")) is null,
+  47,
+)
+check(
+  (try regex.prefixMatch("\\d+", "12x")) is not null
+    and (try regex.prefixMatch("\\d+", "x12")) is null,
+  48,
+)
 
 // search from an offset.
-let digit = regex.compile("\\d").unwrap()
-if digit is null {
-  exit(49)
-}
+let digit = try regex.compile("\\d")
 let second = digit.search("1a2b3", 1)
 check(second is not null and second.start() == 2, 50)
 check(digit.search("1a2b3", 5) is null and digit.search("1a2b", -4) is not null, 51)
@@ -132,13 +131,13 @@ if first is null or fromZero is null {
   exit(52)
 }
 check(first.start() == 0 and first.text() == fromZero.text() and first.end() == fromZero.end(), 53)
-let pair = regex.findAll("\\w", "ab")
+let pair = try regex.findAll("\\w", "ab")
 check(
   pair.len() == 2 and pair[0].start() < pair[1].start() and pair[0].text() != pair[1].text(),
   54,
 )
 // start() and end() default to group 0, the whole match.
-let span = regex.search("x(\\d+)", "ax12")
+let span = try regex.search("x(\\d+)", "ax12")
 if span is null {
   exit(55)
 }

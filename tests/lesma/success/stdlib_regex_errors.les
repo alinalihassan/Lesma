@@ -1,4 +1,5 @@
 import regex
+from regex import RegexError
 
 func check(cond: bool, code: int) {
   if not cond {
@@ -8,10 +9,14 @@ func check(cond: bool, code: int) {
 
 // "message @ position" for an invalid pattern, "ok" when it compiles.
 func problem(pattern: str) -> str {
-  return match regex.compile(pattern) {
-    Result.Ok(_) => "ok"
-    Result.Err(err) => "${err.message()} @ ${err.position()}"
+  // (Bound to a name: a discarded result of `try ... catch` is not released.)
+  let compiled = try regex.compile(pattern) catch err: RegexError {
+    return "${err.message()} @ ${err.position()}"
   }
+  if compiled.pattern() != pattern {
+    return "wrong pattern"
+  }
+  return "ok"
 }
 
 check(problem("(abc") == "missing ), unterminated subpattern @ 0", 1)
@@ -42,32 +47,45 @@ check(problem("(?x)") == "unknown extension (?x @ 0", 25)
 check(problem("(?i") == "missing ), unterminated subpattern @ 0", 26)
 check(problem("(?#open") == "missing ), unterminated comment @ 0", 27)
 
-// Display includes the position.
-let bad = regex.compile("a(b")
-check(match bad {
-    Result.Ok(_) => false
-    Result.Err(err) => err.str() == "missing ), unterminated subpattern at position 1"
-  }, 28)
+// Display includes the position, and the error is an `Error`.
+var shown = ""
+try {
+  regex.compile("a(b")
+  exit(28)
+} catch err: RegexError {
+  check(err.str() == "missing ), unterminated subpattern at position 1", 28)
+  let general: Error = err
+  shown = general.message()
+}
+check(shown == "missing ), unterminated subpattern", 28)
 
 // Unknown flags are reported without a position.
-let badFlag = regex.compile("a", "ix")
-check(match badFlag {
-    Result.Ok(_) => false
-    Result.Err(err) => err.str() == "unknown flag 'x'" and err.position() == -1
-  }, 29)
+var flagError = ""
+try {
+  regex.compile("a", "ix")
+  exit(29)
+} catch err: RegexError {
+  check(err.position() == -1, 29)
+  flagError = err.str()
+}
+check(flagError == "unknown flag 'x'", 29)
 
 // These look odd but are valid, as in Python.
 check(problem("") == "ok" and problem("()") == "ok" and problem("a{x}") == "ok", 30)
 check(problem("a{,}") == "ok" and problem("[]a]") == "ok" and problem("x{,3}") == "ok", 31)
 check(problem("(?i)a(?-i:b)(?s:.)(?m)^") == "ok", 32)
 
-// Module-level helpers treat an invalid pattern as "no match".
-check(not regex.test("(", "("), 33)
-check(regex.search("[", "[") is null, 34)
-check(regex.prefixMatch("*", "*") is null and regex.fullMatch("*", "*") is null, 35)
-check(regex.findAll("(", "((").len() == 0, 36)
-check(regex.replace("(", "a(b", "x") == "a(b" and regex.replace("(", "a(b", "x", 1) == "a(b", 37)
-let pieces = regex.split("(", "a(b")
-check(pieces.len() == 1 and pieces[0] == "a(b", 38)
+// The module-level helpers throw for an invalid pattern too.
+check((try? regex.test("(", "(")) is null, 33)
+check((try? regex.search("[", "[")) is null, 34)
+check((try? regex.prefixMatch("*", "*")) is null and (try? regex.fullMatch("*", "*")) is null, 35)
+check((try? regex.findAll("(", "((")) is null, 36)
+check((try? regex.replace("(", "a(b", "x")) is null, 37)
+check((try? regex.split("(", "a(b")) is null, 38)
+let position = try regex.search("a)", "a)") catch err: RegexError {
+  check(err.message() == "unbalanced parenthesis", 39)
+  null
+}
+check(position is null, 40)
 // ... and an escaped pattern is always valid.
-check(regex.test(regex.escape("(["), "x(["), 39)
+check(try regex.test(regex.escape("(["), "x(["), 41)

@@ -1,0 +1,11 @@
+class A impl Error {
+  func message() -> str {
+    return "a"
+  }
+}
+
+func plain() {
+  throw A()
+}
+
+plain()

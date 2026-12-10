@@ -1,0 +1,106 @@
+// `throws`, `throw`, `try`, `try?` and `catch`: the errors a function lets out reach the caller
+// that handles them, through functions whose error types are written or inferred.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class IoError impl Error {
+  let path: str
+
+  func message() -> str {
+    return "cannot read ${self.path}"
+  }
+}
+
+class ParseError impl Error {
+  let line: int
+
+  func message() -> str {
+    return "bad syntax on line ${self.line}"
+  }
+}
+
+func readFile(path: str) throws IoError -> str {
+  if path == "missing" {
+    throw IoError(path)
+  }
+  return "contents of ${path}"
+}
+
+// Inferred: ParseError.
+func parse(text: str) throws -> int {
+  if text.len() > 20 {
+    throw ParseError(3)
+  }
+  return text.len()
+}
+
+// Inferred: IoError | ParseError.
+func load(path: str) throws -> int {
+  let text = try readFile(path)
+  return try parse(text)
+}
+
+func describe(path: str) -> str {
+  let size = try load(path) catch e: IoError {
+    return "io: ${e.path}"
+  } catch e: ParseError {
+    return "parse: ${e.line}"
+  }
+  return "size ${size}"
+}
+
+func main() {
+  check(describe("a") == "size 13", 1)
+  check(describe("missing") == "io: missing", 2)
+  check(describe("a-very-long-file-name") == "parse: 3", 3)
+
+  // `try?`: the value, or null.
+  check((try? load("a")) == 13, 4)
+  check((try? load("missing")) is null, 5)
+  let fallback = (try? load("missing")) ?? 7
+  check(fallback == 7, 6)
+
+  // A clause's last expression is the value of the `try`.
+  let n = try load("missing") catch e: IoError {
+    101
+  } catch e {
+    102
+  }
+  check(n == 101, 7)
+  // A clause without a type takes every error, as an `Error`.
+  let text = try load("a-very-long-file-name") catch e {
+    e.message().len()
+  }
+  check(text == 20, 8)
+
+  // The block form: one `try` covers every call in it.
+  var steps: list<str> = []
+  try {
+    steps.push("${load("ok")}")
+    steps.push("${load("missing")}")
+    steps.push("not reached")
+  } catch e {
+    steps.push(e.message())
+  }
+  check(steps.len() == 2 and steps[1] == "cannot read missing", 9)
+
+  // A `throw` in the block is caught by its clauses.
+  var caught = false
+  try {
+    throw ParseError(9)
+  } catch e: ParseError {
+    caught = e.line == 9
+  }
+  check(caught, 10)
+
+  // An error thrown again from a clause goes on to the next handler.
+  let outer = try? (try load("missing") catch e {
+    throw e
+  })
+  check(outer is null, 11)
+}
+
+main()

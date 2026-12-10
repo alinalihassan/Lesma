@@ -1,12 +1,14 @@
-#include "liblesma/AST/AST.h"
-
+#include <array>
 #include <string>
 #include <string_view>
 
-#include <fmt/format.h>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/Casting.h>
+
+#include <fmt/format.h>
 #include <nameof.hpp>
+
+#include "liblesma/AST/AST.h"
 
 using namespace lesma;
 
@@ -259,6 +261,18 @@ auto AST::toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTa
     return operandToString(n->getExpression(), srcMgr, prefix, isTail) + " as " +
            n->getType()->toString(srcMgr, prefix, isTail);
   }
+  case ASTKind::TryExpr: {
+    const auto* n = llvm::cast<TryExpr>(this);
+    static constexpr std::array<const char*, 4> NAMES{"try", "try?", "try!", "try"};
+    std::string out = fmt::format("({} {}", NAMES.at(static_cast<size_t>(n->getMode())),
+                                  n->getOperand()->toString(srcMgr, prefix, isTail));
+    for (const CatchClause& clause : n->getClauses()) {
+      out += fmt::format(" catch {}{} {}", clause.name,
+                         clause.type != nullptr ? ": " + clause.type->getName() : std::string{},
+                         clause.body->toString(srcMgr, prefix, isTail));
+    }
+    return out + ")";
+  }
   case ASTKind::MatchExpr: {
     const auto* n = llvm::cast<MatchExpr>(this);
     std::string out = "match " + n->getScrutinee()->toString(srcMgr, prefix, isTail) + " { ";
@@ -335,6 +349,9 @@ auto AST::toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTa
     return fmt::format("{}: {}\n", label("Return"),
                        n->getValue() ? n->getValue()->toString(srcMgr, prefix, true) : "void");
   }
+  case ASTKind::Throw:
+    return fmt::format("{}: {}\n", label("Throw"),
+                       llvm::cast<Throw>(this)->getValue()->toString(srcMgr, prefix, true));
   case ASTKind::Defer:
     return label("Defer") + ":\n" +
            llvm::cast<Defer>(this)->getStatement()->toString(srcMgr, childPrefix(prefix, isTail),

@@ -10,7 +10,9 @@
 
 Each block is run as its own program with `lesma run` (LESMA=<path>, default: the repository's
 build/Debug/lesma) and must exit 0 without compiler warnings. A block that cannot run alone (one file of a multi-file
-example, a program that reads input, code that is wrong on purpose) is marked ```les nocheck.
+example, a program that reads input, code that is wrong on purpose) is marked ```les nocheck. A
+block marked ```les native needs what only native programs have (directories: the WebAssembly
+host keeps files by path) and is skipped by --wasm.
 LESMA may also be the compiler built for the web (tools/wasm/lesma-web.mjs, run with Node): it has
 no `lesma run`, so it implies --wasm.
 """
@@ -69,7 +71,7 @@ def main() -> int:
     for file in files:
         text = file.read_text()
         for match in BLOCK.finditer(text):
-            if "nocheck" not in match.group(1):
+            if "nocheck" not in match.group(1) and not (wasm and "native" in match.group(1)):
                 examples.append((file, text[: match.start()].count("\n") + 1, match.group(2)))
     # Each example is its own process: run them side by side (JOBS, default: one per processor).
     jobs = int(os.environ.get("JOBS", "0")) or os.cpu_count() or 1

@@ -1,0 +1,131 @@
+// The json module's errors: `JsonError` is an `Error`, so it passes through `throws` functions,
+// `catch e: JsonError` and an untyped `catch`, and `try?`; a `fromJson` written by hand decodes its
+// fields with the module's helpers and `try`, and the path of a failing value is kept.
+import json
+from json import Json, JsonConvertible, JsonError
+
+@derive(Json)
+class Tag {
+  var name: str
+}
+
+// `{"title": ..., "tags": [...], "scores": {...}, "note": ...}`, decoded by hand.
+class Post impl JsonConvertible<Post> {
+  var title: str
+  var tags: list<Tag>
+  var scores: dict<str, int>
+  var note: str?
+
+  func new(title: str, tags: list<Tag>, scores: dict<str, int>, note: str?) {
+    self.title = title
+    self.tags = tags
+    self.scores = scores
+    self.note = note
+  }
+
+  static func fromJson(value: Json) throws JsonError -> Post {
+    let title = try json.decodeStr(value["title"], "title")
+    let tags = try json.decodeList<Tag>(value["tags"], "tags", func(item: Json, path: str) -> Tag {
+          return try json.decodeObject<Tag>(item, path)
+        })
+    let scores = try json
+      .decodeDict<int>(value["scores"], "scores", func(item: Json, path: str) -> int {
+          return try json.decodeInt(item, path)
+        })
+    let note = try json
+      .decodeOptional<str>(value["note"], "note", func(item: Json, path: str) -> str {
+          return try json.decodeStr(item, path)
+        })
+    return Post(title, tags, scores, note)
+  }
+
+  func toJson() -> Json {
+    return Json({"title": self.title})
+  }
+}
+
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+// A `throws` function lets the error out to its caller.
+func titleOf(text: str) throws JsonError -> str {
+  let decoded = try json.decode<Post>(text)
+  return decoded.title
+}
+
+func errorOf(text: str) -> str {
+  try titleOf(text) catch err: JsonError {
+    return err.message()
+  }
+  return "ok"
+}
+
+let good = "{\"title\": \"Hi\", \"tags\": [{\"name\": \"a\"}], \"scores\": {\"x\": 1}, \"note\": null}"
+check(try titleOf(good), "Hi", 1)
+let post = try json.decode<Post>(good)
+check(post.tags[0].name, "a", 2)
+check("${post.scores["x"]}", "1", 3)
+if post.note is not null {
+  exit(4)
+}
+
+check(errorOf("{\"tags\": [], \"scores\": {}}"), "title: is missing", 5)
+check(
+  errorOf("{\"title\": \"t\", \"tags\": [{\"name\": \"a\"}, {}], \"scores\": {}}"),
+  "tags[1].name: is missing",
+  6,
+)
+check(
+  errorOf("{\"title\": \"t\", \"tags\": [], \"scores\": {\"x\": 1, \"y\": true}}"),
+  "scores.y: expected an integer, found a boolean",
+  7,
+)
+check(
+  errorOf("{\"title\": \"t\", \"tags\": [], \"scores\": {}, \"note\": 3}"),
+  "note: expected a string, found a number",
+  8,
+)
+check(errorOf("{\"title\": "), "line 1, column 11: unexpected end of input", 9)
+
+// The error's fields, and the error as an `Error`.
+let parseFailure = try json.parse("[1,\n  2,,]") catch err: JsonError {
+  check(err.reason, "invalid number", 10)
+  check("${err.line}:${err.column}", "2:5", 11)
+  check(err.path, "", 12)
+  Json()
+}
+if not parseFailure.isNull() {
+  exit(13)
+}
+let anyError = try json.decode<Tag>("{\"name\": 1}") catch err {
+  check(err.message(), "name: expected a string, found a number", 14)
+  Tag("fallback")
+}
+check(anyError.name, "fallback", 15)
+
+// `try?` turns any error into null.
+if (try? json.parse("nope")) is not null {
+  exit(16)
+}
+let parsed = try? json.parse("[1, 2]")
+if parsed is null or parsed.len() != 2 {
+  exit(17)
+}
+
+// A `try` block covers every call in it.
+var reached = 0
+try {
+  let first = json.parse("{}")
+  reached += first.len() + 1
+  let second = json.parse("{")
+  reached += second.len() + 1
+} catch err: JsonError {
+  check(err.message(), "line 1, column 2: unterminated object", 18)
+}
+if reached != 1 {
+  exit(19)
+}

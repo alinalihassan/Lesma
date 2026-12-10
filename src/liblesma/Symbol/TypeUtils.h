@@ -16,6 +16,7 @@ namespace lesma {
 struct Field;
 struct EnumVariant;
 class Type;
+struct ThrowsSpec;
 
 namespace TypeUtils {
 struct OptionalPayloadMembers {
@@ -148,6 +149,10 @@ struct TypeSubstituteHooks {
   /// Optional custom pack-spread field appender (if unset, appends `Field(packParameterName, t)`).
   llvm::function_ref<void(std::vector<std::unique_ptr<Field>>&, Type*, const std::string&)>
       appendPackFields;
+  /// What a function type throws once its error parameters are bound (unset: unchanged).
+  llvm::function_ref<std::shared_ptr<ThrowsSpec>(const std::shared_ptr<ThrowsSpec>&,
+                                                 const std::unordered_map<std::string, Type*>&)>
+      substituteThrows;
 };
 
 /** Recursively substitute `TY_GENERIC` parameters in \p t using \p env and \p hooks. */

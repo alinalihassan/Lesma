@@ -279,7 +279,8 @@ private:
                    std::is_same_v<T, EnumPayload> || std::is_same_v<T, AnyUnbox> ||
                    std::is_same_v<T, TraitBox> || std::is_same_v<T, ConstNull> ||
                    std::is_same_v<T, FuncRef> || std::is_same_v<T, SelfClosure> ||
-                   std::is_same_v<T, BlockExpr>);
+                   std::is_same_v<T, BlockExpr> || std::is_same_v<T, ErrorCheck> ||
+                   std::is_same_v<T, TraitUnbox>);
         },
         expr.payload);
   }
@@ -325,6 +326,8 @@ auto isQuietOperation(const Program& program, const Function& fn, ExprId id) -> 
     case IntrinsicId::CoroResume:
     case IntrinsicId::CoroBegin:
     case IntrinsicId::CoroAwait:
+    // Destroys an object, which releases what its fields hold.
+    case IntrinsicId::DestroyUnbuilt:
       return false;
     default:
       return true;

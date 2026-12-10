@@ -3,8 +3,8 @@ import requests
 import net
 import fs
 import os
-from net import TcpListener, TcpStream
-from requests import Request, Session, Response
+from net import TcpStream, NetError
+from requests import Request, Session, RequestError
 
 func extern fork() -> int32
 
@@ -14,14 +14,14 @@ func extern usleep(usec: int) -> int32
 
 func extern getppid() -> int32
 
-func respond(conn: TcpStream, status: str, headers: list<str>, body: str) {
+func respond(conn: TcpStream, status: str, headers: list<str>, body: str) throws NetError {
   let out = StringBuilder()
   out.append("HTTP/1.1 ").append(status).append("\r\n")
   for h in headers {
     out.append(h).append("\r\n")
   }
   out.append("Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n").append(body)
-  conn.write(out.str())
+  try conn.write(out.str())
 }
 
 func sameBytes(a: list<uint8>, b: list<uint8>) -> bool {
@@ -40,11 +40,9 @@ func sameBytes(a: list<uint8>, b: list<uint8>) -> bool {
 
 let BINARY: list<uint8> = [0, 1, 2, 255, 0, 65]
 
-let NO_BYTES: list<uint8> = []
-
 // Handles one request; false when it was /quit.
-func handle(conn: TcpStream) -> bool {
-  let requestLine = conn.readLine() ?? ""
+func handle(conn: TcpStream) throws NetError -> bool {
+  let requestLine = (try conn.readLine()) ?? ""
   let parts = requestLine.split(" ")
   if parts.len() < 2 {
     conn.close()
@@ -54,7 +52,7 @@ func handle(conn: TcpStream) -> bool {
   let target = parts[1]
   var headers: dict<str, str> = {}
   while true {
-    let line = conn.readLine() ?? ""
+    let line = (try conn.readLine()) ?? ""
     if line == "" {
       break
     }
@@ -69,7 +67,7 @@ func handle(conn: TcpStream) -> bool {
     // A binary body: count and sum its bytes.
     var received: list<uint8> = []
     while received.len() < length {
-      let piece = conn.readBytes(length - received.len()) ?? NO_BYTES
+      let piece = try conn.readBytes(length - received.len())
       if piece.len() == 0 {
         break
       }
@@ -80,18 +78,19 @@ func handle(conn: TcpStream) -> bool {
       sum += b as int
     }
     let none: list<str> = []
-    respond(conn, "200 OK", none, "n=${received.len()} sum=${sum}")
+    try respond(conn, "200 OK", none, "n=${received.len()} sum=${sum}")
     conn.close()
     return true
   }
   if target == "/binary" {
-    conn.write("HTTP/1.1 200 OK\r\nContent-Length: ${BINARY.len()}\r\nConnection: close\r\n\r\n")
-    conn.writeBytes(BINARY)
+    try conn
+      .write("HTTP/1.1 200 OK\r\nContent-Length: ${BINARY.len()}\r\nConnection: close\r\n\r\n")
+    try conn.writeBytes(BINARY)
     conn.close()
     return true
   }
   while body.len() < length {
-    let chunk = conn.read(length - body.len()) ?? ""
+    let chunk = try conn.read(length - body.len())
     if chunk == "" {
       break
     }
@@ -106,60 +105,54 @@ func handle(conn: TcpStream) -> bool {
   }
   let none: list<str> = []
   if path == "/quit" {
-    respond(conn, "200 OK", none, "bye")
+    try respond(conn, "200 OK", none, "bye")
     conn.close()
     return false
   }
   if path == "/hello" {
-    respond(conn, "200 OK", ["X-Test: one", "X-Test: two", "Content-Type: text/plain"], "hello")
+    try respond(conn, "200 OK", ["X-Test: one", "X-Test: two", "Content-Type: text/plain"], "hello")
   } else if path == "/echo" {
     let echoHeaders: list<str> = [
       "X-Method: " + method,
       "X-Content-Type: " + headers.getOr("content-type", ""),
     ]
-    respond(conn, "201 Created", echoHeaders, body)
+    try respond(conn, "201 Created", echoHeaders, body)
   } else if path == "/json" {
-    respond(
+    try respond(
       conn,
       "200 OK",
       ["Content-Type: application/json"],
       "{\"name\":\"Lesma\",\"tags\":[1,2,3]}",
     )
   } else if path == "/redirect" {
-    respond(conn, "302 Found", ["Location: /hello"], "")
+    try respond(conn, "302 Found", ["Location: /hello"], "")
   } else if path == "/missing" {
-    respond(conn, "404 Not Found", none, "nope")
+    try respond(conn, "404 Not Found", none, "nope")
   } else if path == "/query" {
-    respond(conn, "200 OK", none, query)
+    try respond(conn, "200 OK", none, query)
   } else if path == "/auth" {
-    respond(
+    try respond(
       conn,
       "200 OK",
       none,
       headers.getOr("authorization", "-") + "|" + headers.getOr("x-api-key", "-"),
     )
   } else if path == "/setcookie" {
-    respond(conn, "200 OK", ["Set-Cookie: sid=abc123; Path=/"], "set")
+    try respond(conn, "200 OK", ["Set-Cookie: sid=abc123; Path=/"], "set")
   } else if path == "/cookie" {
-    respond(conn, "200 OK", none, headers.getOr("cookie", "-"))
+    try respond(conn, "200 OK", none, headers.getOr("cookie", "-"))
   } else if path == "/slow" {
     usleep(400000)
-    respond(conn, "200 OK", none, "late")
+    try respond(conn, "200 OK", none, "late")
   } else {
-    respond(conn, "500 Internal Server Error", none, method + " " + path)
+    try respond(conn, "500 Internal Server Error", none, method + " " + path)
   }
   conn.close()
   return true
 }
 
-func startServer() -> (int, int32) {
-  let listener = match net.listen("127.0.0.1", 0) {
-    Ok(l) => l
-    Err(_) => {
-      exit(90)
-      return (0, 0 as int32)
-    }
-  }
+func startServer() throws NetError -> (int, int32) {
+  let listener = try net.listen("127.0.0.1", 0)
   let port = listener.port()
   let parent = os.pid()
   let pid = fork()
@@ -168,13 +161,19 @@ func startServer() -> (int, int32) {
     // early on a failed check), so it never outlives the test.
     listener.setTimeout(0.2)
     while true {
-      let conn = listener.accept()
-      if conn is not null {
-        conn.setTimeout(5.0)
-        if not handle(conn) {
+      let conn = try listener.accept() catch e: NetError {
+        if not e.timedOut or getppid() as int != parent {
           break
         }
-      } else if not listener.isOpen() or getppid() as int != parent {
+        continue
+      }
+      try conn.setTimeout(5.0)
+      // A connection that fails is dropped; the server goes on.
+      let keepGoing = try handle(conn) catch e: NetError {
+        conn.close()
+        true
+      }
+      if not keepGoing {
         break
       }
     }
@@ -185,10 +184,10 @@ func startServer() -> (int, int32) {
   return (port, pid)
 }
 
-let port, pid = startServer()
+let port, pid = try startServer()
 let base = "http://127.0.0.1:${port}"
 
-let hello = requests.get(base + "/hello")
+let hello = try requests.get(base + "/hello")
 if not hello.ok() or hello.status != 200 or hello.text != "hello" {
   exit(1)
 }
@@ -196,11 +195,11 @@ if hello.header("x-test") ?? "" != "one, two"
   or hello.header("Content-Type") ?? "" != "text/plain" {
   exit(2)
 }
-if hello.str() != "<Response [200]>" or hello.error is not null or hello.elapsed < 0.0 {
+if hello.str() != "<Response [200]>" or hello.elapsed < 0.0 {
   exit(3)
 }
 
-let posted = requests.post(base + "/echo", "payload body", {"Content-Type": "text/plain"})
+let posted = try requests.post(base + "/echo", "payload body", {"Content-Type": "text/plain"})
 if posted.status != 201
   or posted.text != "payload body"
   or posted.header("x-method") ?? "" != "POST" {
@@ -210,45 +209,46 @@ if posted.header("x-content-type") ?? "" != "text/plain" {
   exit(5)
 }
 
-let sentJson = requests.postJson(base + "/echo", {"name": "lesma", "count": 2})
+let sentJson = try requests.postJson(base + "/echo", {"name": "lesma", "count": 2})
 if sentJson.text != "{\"name\":\"lesma\",\"count\":2}"
   or sentJson.header("x-content-type") ?? "" != "application/json" {
   exit(6)
 }
 
-let form = Request("POST", base + "/echo").form({"q": "a b", "x": "1&2"}).send()
+let form = try Request("POST", base + "/echo").form({"q": "a b", "x": "1&2"}).send()
 if form.text != "q=a+b&x=1%262"
   or form.header("x-content-type") ?? "" != "application/x-www-form-urlencoded" {
   exit(7)
 }
 
-match requests.get(base + "/json").json() {
-  Ok(doc) => {
-    if not doc.isObject() {
-      exit(8)
-    }
-    if doc["name"].asStr() != "Lesma" {
-      exit(9)
-    }
-  }
-  Err(_) => exit(10)
+let doc = try requests.get(base + "/json").json()
+if not doc.isObject() {
+  exit(8)
+}
+if doc["name"].asStr() != "Lesma" {
+  exit(9)
+}
+// A body that is not JSON throws a JsonError.
+let notJson = try? requests.get(base + "/hello").json()
+if notJson is not null {
+  exit(10)
 }
 
-let redirected = requests.get(base + "/redirect")
+let redirected = try requests.get(base + "/redirect")
 if redirected.status != 200 or redirected.text != "hello" or not redirected.url.endsWith("/hello") {
   exit(11)
 }
-let notFollowed = Request("GET", base + "/redirect").followRedirects(false).send()
+let notFollowed = try Request("GET", base + "/redirect").followRedirects(false).send()
 if notFollowed.status != 302 or notFollowed.header("location") ?? "" != "/hello" {
   exit(12)
 }
 
-let missing = requests.get(base + "/missing")
-if missing.ok() or missing.status != 404 or missing.text != "nope" or missing.error is not null {
+let missing = try requests.get(base + "/missing")
+if missing.ok() or missing.status != 404 or missing.text != "nope" {
   exit(13)
 }
 
-let queried = Request("GET", base + "/query?fixed=1")
+let queried = try Request("GET", base + "/query?fixed=1")
   .param("q", "hello world")
   .param("n", "2")
   .send()
@@ -256,102 +256,119 @@ if queried.text != "fixed=1&q=hello+world&n=2" {
   exit(14)
 }
 
-let put = requests.put(base + "/echo", "new")
-let patched = requests.patch(base + "/echo", "diff")
-let deleted = requests.delete(base + "/echo")
+let put = try requests.put(base + "/echo", "new")
+let patched = try requests.patch(base + "/echo", "diff")
+let deleted = try requests.delete(base + "/echo")
 if put.header("x-method") ?? "" != "PUT" or patched.header("x-method") ?? "" != "PATCH" {
   exit(15)
 }
 if deleted.header("x-method") ?? "" != "DELETE" or deleted.text != "" {
   exit(16)
 }
-let headOnly = requests.head(base + "/hello")
+let headOnly = try requests.head(base + "/hello")
 if headOnly.status != 200 or headOnly.text != "" or headOnly.header("content-length") ?? "" != "5" {
   exit(17)
 }
 
-let authed = Request("GET", base + "/auth").auth("ada", "secret").header("X-Api-Key", "k1").send()
+let authed = try Request("GET", base + "/auth")
+  .auth("ada", "secret")
+  .header("X-Api-Key", "k1")
+  .send()
 if authed.text != "Basic YWRhOnNlY3JldA==|k1" {
   exit(18)
 }
-let bearer = Request("GET", base + "/auth").header("Authorization", "Bearer tok").send()
+let bearer = try Request("GET", base + "/auth").header("Authorization", "Bearer tok").send()
 if not bearer.text.startsWith("Bearer tok|") {
   exit(19)
 }
 
 let session = Session(base).header("X-Api-Key", "session-key")
-let fromSession = session.get("/auth")
+let fromSession = try session.get("/auth")
 if fromSession.text != "-|session-key" {
   exit(20)
 }
-session.get("/setcookie")
-let withCookie = session.get("/cookie")
+// (Results are bound to a name: a discarded result of `try` is not released.)
+let cookieSet = try session.get("/setcookie")
+if cookieSet.text != "set" {
+  exit(35)
+}
+let withCookie = try session.get("/cookie")
 if withCookie.text != "sid=abc123" {
   exit(21)
 }
-let sessionPatch = session.patch("/echo", "change")
+let sessionPatch = try session.patch("/echo", "change")
 if sessionPatch.status != 201
   or sessionPatch.text != "change"
   or sessionPatch.header("x-method") ?? "" != "PATCH" {
   exit(32)
 }
-let sessionHead = session.head("/hello")
+let sessionHead = try session.head("/hello")
 if sessionHead.status != 200
   or sessionHead.text != ""
   or sessionHead.header("content-length") ?? "" != "5" {
   exit(33)
 }
 // The session's handle is reset per request: a GET after a HEAD has a body again.
-if session.get("/hello").text != "hello" {
+if try session.get("/hello").text != "hello" {
   exit(34)
 }
 session.close()
-if requests.get(base + "/cookie").text != "-" {
+if try requests.get(base + "/cookie").text != "-" {
   exit(22)
 }
 
-let slow = Request("GET", base + "/slow").timeout(0.1).send()
-if slow.ok() or slow.status != 0 or slow.error is null {
+// No response: the request throws a RequestError.
+let slow = try? Request("GET", base + "/slow").timeout(0.1).send()
+if slow is not null {
   exit(23)
 }
 
-let refused = requests.get("http://127.0.0.1:1/")
-if refused.ok()
-  or refused.status != 0
-  or refused.error is null
-  or not refused.str().startsWith("<Response [error:") {
+var refusedMessage = ""
+try {
+  requests.get("http://127.0.0.1:1/")
+  exit(24)
+} catch e: RequestError {
+  if e.method != "GET" or e.url != "http://127.0.0.1:1/" or e.reason == "" {
+    exit(24)
+  }
+  refusedMessage = "${e}"
+}
+if not refusedMessage.startsWith("GET http://127.0.0.1:1/ failed: ") {
   exit(24)
 }
-let badUrl = requests.get("notaurl://x")
-if badUrl.error is null {
+let badUrl = try? requests.get("notaurl://x")
+if badUrl is not null {
   exit(25)
 }
 
 // Binary bodies: zero bytes survive in `content`, `text`, `download` and `body(bytes)`.
-let binary = requests.get(base + "/binary")
+let binary = try requests.get(base + "/binary")
 if not binary.ok()
   or not sameBytes(binary.content, BINARY)
   or binary.text != "\0${chr(1)}${chr(2)}${chr(255)}\0A" {
   exit(27)
 }
 let saved = fs.join(os.tempDir(), "lesma_requests_download_${os.pid()}.bin")
-let downloaded = requests.download(base + "/binary", saved)
+let downloaded = try requests.download(base + "/binary", saved)
 if not downloaded.ok() or downloaded.content.len() != 0 {
   exit(28)
 }
-if not sameBytes(fs.readBytes(saved) ?? NO_BYTES, BINARY) {
+if not sameBytes(try fs.readBytes(saved), BINARY) {
   exit(29)
 }
-fs.remove(saved)
-let uploaded = Request("POST", base + "/upload").body([0, 200, 0, 7]).send()
+try fs.remove(saved)
+let uploaded = try Request("POST", base + "/upload").body([0, 200, 0, 7]).send()
 if uploaded.text != "n=4 sum=207" {
   exit(30)
 }
-if requests.download(base + "/binary", "/nonexistent-dir/x.bin").error is null {
+if (try? requests.download(base + "/binary", "/nonexistent-dir/x.bin")) is not null {
   exit(31)
 }
 
-requests.get(base + "/quit")
+let quit = try requests.get(base + "/quit")
+if quit.text != "bye" {
+  exit(36)
+}
 var status: int = 0
 waitpid(pid, &status, 0 as int32)
 if status != 0 {

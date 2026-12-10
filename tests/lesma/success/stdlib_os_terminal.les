@@ -8,21 +8,21 @@ if os.isTerminal(os.Stream.Stdin) {
 print(os.isTerminal(os.Stream.Stdout))
 
 // NO_COLOR wins over everything; CLICOLOR_FORCE and FORCE_COLOR force colors on.
-os.setEnv("NO_COLOR", "1")
-os.setEnv("CLICOLOR_FORCE", "1")
+try os.setEnv("NO_COLOR", "1")
+try os.setEnv("CLICOLOR_FORCE", "1")
 if os.useColor(os.Stream.Stdout) or os.useColor(os.Stream.Stderr) {
   exit(2)
 }
-os.setEnv("NO_COLOR", "")
+try os.setEnv("NO_COLOR", "")
 if not os.useColor(os.Stream.Stdin) {
   exit(3)
 }
-os.setEnv("CLICOLOR_FORCE", "0")
-os.unsetEnv("FORCE_COLOR")
+try os.setEnv("CLICOLOR_FORCE", "0")
+try os.unsetEnv("FORCE_COLOR")
 if os.useColor(os.Stream.Stdin) {
   exit(4)
 }
-os.setEnv("FORCE_COLOR", "true")
+try os.setEnv("FORCE_COLOR", "true")
 if not os.useColor(os.Stream.Stdin) {
   exit(5)
 }

@@ -33,7 +33,7 @@ print("${words.len()} words, first: ${words[0].toUpper()}")
 | `file` | Reads, writes, copies and deletes files | [Files](/docs/guides/working-with-files) |
 | `random(a, b)` | Random integer from `a` to `b`, inclusive | [Random, Time and Sleep](/docs/guides/random-time-and-sleep) |
 | `range(...)` | Integer sequence for `for` loops | [Below](#range) |
-| `Result<T, E>` | `Ok(value)` or `Err(error)`, returned by operations that can fail | [Below](#result) |
+| `Error` | Trait for the errors that functions throw | [Below](#error) |
 | `Display` | Trait for types that can be printed and interpolated | [Console Input and Output](/docs/guides/console-io#printing-your-own-types) |
 | `Iterable<T>`, `Iterator<T>` | Traits that make a type usable in a `for` loop | [Traits and Generics](/docs/language/traits-generics) |
 
@@ -54,25 +54,23 @@ print(up)
 print(down)
 ```
 
-### `Result`
+### `Error`
 
-Operations that can fail, such as parsing JSON, return a `Result<T, E>`: either `Result.Ok(value)` or `Result.Err(error)`. Take it apart with `match`, or use `unwrap()` (the value, or `null` on an error) and `unwrapOr(fallback)`:
+Operations that can fail, such as parsing JSON or reading a file, are declared `throws`: instead of a result they can throw an error, an object whose class implements `Error`. Its `message()` says what went wrong. Mark each such call with `try`, and handle the error with `catch`:
 
 ```les
-func divide(a: int, b: int) -> Result<int, str> {
-  if b == 0 {
-    return Result.Err("division by zero")
-  }
-  return Result.Ok(a / b)
-}
+import json
 
-match divide(10, 2) {
-  Result.Ok(value) => print("result: ${value}")
-  Result.Err(message) => print("error: ${message}")
+for text in ["{\"name\": \"Ada\"}", "{\"name\":"] {
+  let doc = try json.parse(text) catch e {
+    print("not JSON: ${e.message()}")
+    continue
+  }
+  print(doc["name"].asStr() ?? "")
 }
-print(divide(1, 0).unwrapOr(-1))
-print(divide(1, 0).unwrap())
 ```
+
+[Errors](/docs/language/errors) shows how to throw your own errors and every form of `try`.
 
 ## Modules
 

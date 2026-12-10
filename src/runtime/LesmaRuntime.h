@@ -163,6 +163,16 @@ auto __lesma_rt_bn_to_text(char* out, const uint64_t* a, int64_t an, int64_t bas
     -> int64_t;
 auto __lesma_rt_bn_from_text(uint64_t* r, const char* s, int64_t n, int64_t base) noexcept
     -> int64_t;
+
+// Errors (`throw`, `try`). A function that throws leaves the error in its thread's slot and
+// returns; the caller's `try` looks there. The slot holds an `Error` trait value (object,
+// witness table): a null object means no error.
+auto __lesma_rt_error_slot() noexcept -> void*;
+// The error's way out, for the report of an error nothing handled: where it was thrown and each
+// `try` it passed (static "path:line:column" strings).
+auto __lesma_rt_error_trace_push(const char* location) noexcept -> void;
+auto __lesma_rt_error_trace_clear() noexcept -> void;
+auto __lesma_rt_error_trace_print() noexcept -> void;
 } // extern "C"
 
 /// Memory/throw effect class of a Lesma runtime symbol, used by Codegen to attach LLVM attributes
@@ -182,6 +192,10 @@ enum class LesmaRuntimeEffect : uint8_t {
 /// attachment (`CodegenBufferHelpers.cpp` / `CodegenVisit.cpp`).
 #define LESMA_RUNTIME_SYMBOLS(X)                                                                   \
   X(__lesma_rt_enable_mt, Plain)                                                                   \
+  X(__lesma_rt_error_slot, Plain)                                                                  \
+  X(__lesma_rt_error_trace_push, Plain)                                                            \
+  X(__lesma_rt_error_trace_clear, Plain)                                                           \
+  X(__lesma_rt_error_trace_print, Plain)                                                           \
   X(__lesma_rt_i64_to_chars, ModRefArgMem)                                                         \
   X(__lesma_rt_u64_to_chars, ModRefArgMem)                                                         \
   X(__lesma_rt_str_new, AllocArgRead)                                                              \

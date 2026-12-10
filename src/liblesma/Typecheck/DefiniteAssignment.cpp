@@ -202,9 +202,15 @@ auto DefiniteAssignment::statement(const Statement* node) -> void {
     flow = beforeBody;
   } else if (const auto* ret = llvm::dyn_cast<Return>(node)) {
     expression(ret->getValue());
-    if (inConstructorBody) {
+    const auto* nil = llvm::dyn_cast_if_present<Literal>(ret->getValue());
+    bool const givesNoObject =
+        inFailableConstructor && nil != nullptr && nil->getType() == TokenType::NIL;
+    if (inConstructorBody && !givesNoObject) {
       leaveConstructor();
     }
+    flow.unreachable = true;
+  } else if (const auto* thrown = llvm::dyn_cast<Throw>(node)) {
+    expression(thrown->getValue());
     flow.unreachable = true;
   } else if (llvm::isa<Break>(node) || llvm::isa<Continue>(node)) {
     flow.unreachable = true;
@@ -278,6 +284,8 @@ auto DefiniteAssignment::constructor(const FuncDecl* node, const Class* owner) -
   auto outerFields = std::move(constructorFields);
   auto outerUnassigned = std::move(fieldsLeftUnassigned);
   bool const outerInBody = inConstructorBody;
+  bool const outerFailable = inFailableConstructor;
+  inFailableConstructor = node->isFailable();
   Flow const outerFlow = std::move(flow);
   size_t const outerBoundary = functionBoundary;
   std::string outerName = std::move(functionName);
@@ -312,6 +320,7 @@ auto DefiniteAssignment::constructor(const FuncDecl* node, const Class* owner) -
   constructorFields = std::move(outerFields);
   fieldsLeftUnassigned = std::move(outerUnassigned);
   inConstructorBody = outerInBody;
+  inFailableConstructor = outerFailable;
   flow = outerFlow;
   functionBoundary = outerBoundary;
   functionName = std::move(outerName);
@@ -397,6 +406,24 @@ auto DefiniteAssignment::matchExpression(const MatchExpr* node) -> void {
   flow = node->getArms().empty() ? beforeArms : after;
 }
 
+auto DefiniteAssignment::tryExpression(const TryExpr* node) -> void {
+  // An error can leave the covered code anywhere: a clause starts from the state before it.
+  Flow const beforeOperand = flow;
+  expression(node->getOperand());
+  Flow after = flow;
+  for (const CatchClause& clause : node->getClauses()) {
+    flow = beforeOperand;
+    scopes.emplace_back();
+    if (!clause.name.empty()) {
+      declare(clause.name);
+    }
+    expression(clause.body.get());
+    popScope();
+    after = merge(after, flow);
+  }
+  flow = after;
+}
+
 auto DefiniteAssignment::expression(const Expression* node) -> void {
   if (node == nullptr) {
     return;
@@ -452,6 +479,8 @@ auto DefiniteAssignment::expression(const Expression* node) -> void {
     expressions(tuple->getElements());
   } else if (const auto* match = llvm::dyn_cast<MatchExpr>(node)) {
     matchExpression(match);
+  } else if (const auto* tryExpr = llvm::dyn_cast<TryExpr>(node)) {
+    tryExpression(tryExpr);
   } else if (const auto* blockExpr = llvm::dyn_cast<BlockExpr>(node)) {
     // A match arm's body: its statements and its value share one scope.
     scopes.emplace_back();

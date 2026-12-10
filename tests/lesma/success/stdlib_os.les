@@ -11,15 +11,25 @@ if os.program() == "" {
 if os.env("LESMA_STDLIB_OS_UNSET") is not null or os.env("LESMA_STDLIB_OS_UNSET") ?? "x" != "x" {
   exit(3)
 }
-if not os.setEnv("LESMA_STDLIB_OS_VAR", "v1") or os.env("LESMA_STDLIB_OS_VAR") ?? "" != "v1" {
+try os.setEnv("LESMA_STDLIB_OS_VAR", "v1")
+if os.env("LESMA_STDLIB_OS_VAR") ?? "" != "v1" {
   exit(4)
+}
+// A name with `=` in it is not a variable's name.
+var invalid = ""
+try os.setEnv("A=B", "v") catch e: os.OsError {
+  invalid = e.message()
+}
+if not invalid.startsWith("cannot set variable A=B: ") or (try? os.setEnv("", "v")) {
+  exit(16)
 }
 // Commands see the variables this process sets.
 let echoed = os.run("printf %s \"\$LESMA_STDLIB_OS_VAR\"")
 if not echoed.ok() or echoed.output != "v1" {
   exit(5)
 }
-if not os.unsetEnv("LESMA_STDLIB_OS_VAR") or os.env("LESMA_STDLIB_OS_VAR") is not null {
+try os.unsetEnv("LESMA_STDLIB_OS_VAR")
+if os.env("LESMA_STDLIB_OS_VAR") is not null {
   exit(6)
 }
 let failed = os.run("echo out; echo err 1>&2; exit 3")
@@ -48,13 +58,18 @@ if os.arch().len() == 0 or os.hostname().len() == 0 or os.cpuCount() < 1 or os.p
   exit(12)
 }
 let start = os.cwd()
-if not os.chdir(os.tempDir()) or os.cwd() == "" {
+try os.chdir(os.tempDir())
+if os.cwd() == "" {
   exit(13)
 }
-if os.chdir("/definitely/not/here") {
+var missing = ""
+try os.chdir("/definitely/not/here") catch e: os.OsError {
+  missing = e.message()
+}
+if missing != "cannot change directory to /definitely/not/here: No such file or directory" {
   exit(14)
 }
-os.chdir(start)
+try os.chdir(start)
 if os.cwd() != start {
   exit(15)
 }

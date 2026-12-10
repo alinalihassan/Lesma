@@ -1,0 +1,17 @@
+class ReadOnly impl Error {
+  func message() -> str {
+    return "read-only"
+  }
+}
+
+class Slots {
+  var values: list<int> = [0, 0]
+
+  func operator []=(index: int, value: int) throws ReadOnly {
+    throw ReadOnly()
+  }
+}
+
+var slots = Slots()
+// `[]=` can throw: the assignment needs `try`.
+slots[0] = 1

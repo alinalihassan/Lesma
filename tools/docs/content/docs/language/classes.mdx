@@ -156,6 +156,31 @@ print(User("root", true).admin)
 Parameters of constructors and methods can have default values, as for any function; see
 [Functions](/docs/language/functions).
 
+### Constructors that may give no object
+
+A `func new?(...)` may decide not to build the object: `return null` inside it, and the call gives
+an optional (`Port?`). The fields it assigned are released and `deinit` does not run. A
+constructor can also throw an error instead; see [Errors](/docs/language/errors#constructors-and-operators).
+
+```les
+class Port {
+  let number: int
+
+  func new?(number: int) {
+    if number < 1 or number > 65535 {
+      return null
+    }
+    self.number = number
+  }
+}
+
+print(Port(443) is not null)
+print(Port(0) is null)
+```
+
+A `new?` is only called as `Port(...)`: another constructor cannot hand off to it with
+`self.new(...)`, since there would be no object to go on with.
+
 ### Private constructors
 
 Mark a constructor `private` to allow only the class's own code to call it. A common use is a
@@ -408,6 +433,9 @@ The rules:
 - Calls dispatch on the object's actual class. `describe` is defined once, in `Animal`, but calls
   each subclass's `sound`.
 - A variable, parameter or list typed as the base class holds any subclass, as `animals` does above.
+  `a is Dog` tells whether the object is a `Dog` (or a subclass of it), and inside
+  `if a is Dog { ... }` the variable is a `Dog`.
+- A subclass implements the traits its base class does.
 
 A class has one base class. To share behaviour across unrelated classes, use a
 [trait](/docs/language/traits-generics). A class can do both: `class Dog : Animal impl Display`.

@@ -68,7 +68,7 @@ print(file("backup.txt").text() ?? "deleted")
 ```
 
 <Callout type="info">
-`file.write` and `delete()` do not report failure. When you need to know whether a write worked, use `fs.write`, which returns a `bool`, or read the file back.
+`file.write` and `delete()` do not report failure. When you need to know whether a write worked, use `fs.write` or `fs.writeText`, which throw an error when it did not.
 </Callout>
 
 ## The `fs` module
@@ -78,40 +78,54 @@ print(file("backup.txt").text() ?? "deleted")
 ```les
 import fs
 
-await fs.write("log.txt", "started\n")
-await fs.append("log.txt", "working\n")
-await fs.append("log.txt", "done\n")
+try await fs.write("log.txt", "started\n")
+try await fs.append("log.txt", "working\n")
+try await fs.append("log.txt", "done\n")
 
-let text = await fs.read("log.txt")
-print(text ?? "")
+let text = try await fs.read("log.txt")
+print(text)
 print(fs.exists("log.txt"))
-print(await fs.delete("log.txt"))
+try await fs.delete("log.txt")
 print(fs.exists("log.txt"))
 ```
 
 | Function | Result |
 | --- | --- |
-| `fs.read(path)` | After `await`: the contents as `str?`, `null` when the file cannot be read |
-| `fs.write(path, text)` | After `await`: `bool`, whether all of `text` was written; replaces the file |
-| `fs.append(path, text)` | After `await`: `bool`, whether all of `text` was written to the end; creates the file if needed |
-| `fs.delete(path)` | After `await`: `bool`, whether the file was deleted |
+| `fs.read(path)` | After `await`: the contents as a `str` |
+| `fs.write(path, text)` | Replaces the file's contents with `text`, creating the file if needed |
+| `fs.append(path, text)` | Adds `text` to the end of the file, creating it if needed |
+| `fs.delete(path)` | Deletes the file |
 | `fs.exists(path)` | `bool`, right away: whether a file or directory exists at `path` |
+
+The first four throw an `IoError` (see [Files and Paths](/docs/guides/fs#errors)) when the
+operation fails, where the task is awaited: write `try await`. The error that arrives there is an
+`Error`, so catch it with a clause without a type and read its `message()`:
+
+```les
+import fs
+
+let config = try await fs.read("missing.conf") catch e {
+  print(e.message()) // cannot read missing.conf: No such file or directory
+  "verbose=false"
+}
+print(config)
+```
 
 The benefit of `fs` is that several operations can be in flight at once: start them all, then await the results:
 
 ```les
 import fs
 
-await fs.write("a.txt", "first file")
-await fs.write("b.txt", "second file")
+try await fs.write("a.txt", "first file")
+try await fs.write("b.txt", "second file")
 
 let a = fs.read("a.txt") // starts reading
 let b = fs.read("b.txt") // reads at the same time
-print(await a ?? "")
-print(await b ?? "")
+print(try await a)
+print(try await b)
 
-await fs.delete("a.txt")
-await fs.delete("b.txt")
+try await fs.delete("a.txt")
+try await fs.delete("b.txt")
 ```
 
 Use `file` for the occasional read at startup, and `fs` in async code or when you have many files to handle.
@@ -119,7 +133,7 @@ Use `file` for the occasional read at startup, and `fs` in async code or when yo
 ## Things to know
 
 - Text is read and written as bytes, with no conversion of line endings or byte-order marks.
-- There are no functions for directories, renaming or file sizes yet.
+- Directories, renaming, copying and file sizes are in the `fs` module's other functions (see [Files and Paths](/docs/guides/fs)), which hold up the program while they work.
 - In a [WebAssembly](/docs/tooling/webassembly) build, files are whatever the host provides: the real disk under Node, an in-memory store in the browser (including the Run buttons on this site, where each run starts with no files).
 
 ## See also

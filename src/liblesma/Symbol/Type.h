@@ -93,6 +93,20 @@ struct EnumVariant : DeclarationSite {
       : name(std::move(n)), payloadTypes(std::move(payloads)) {}
 };
 
+/** What a function declared `throws` may throw. */
+struct ThrowsSpec {
+  /** The error classes, when they are known and `open` is false. */
+  std::vector<Type*> errors;
+  /** Any `Error`: `throws Error`, a bare `throws` on a function type or a requirement, or a
+   *  body whose errors the compiler could not tell. */
+  bool open = false;
+  /** A bare `throws` on a function with a body: `errors` is what the body lets out, known
+   *  once the module is checked (Typechecker::resolveInferredThrows). */
+  bool inferred = false;
+  /** `errors` is final (always for a written list). */
+  bool resolved = true;
+};
+
 class Type : public DeclarationSite {
   BaseType baseType;
 
@@ -139,6 +153,9 @@ class Type : public DeclarationSite {
    *  with its remaining arguments (see SymbolTable::VariadicCall). Not part of the type's
    *  identity: a variable of type `func(list<T>)` may hold the function. */
   bool variadic = false;
+  /** For TY_FUNCTION: what the function may throw; null for one that cannot. The copies of a
+   *  function type share it, so the errors found in a body reach them all. */
+  std::shared_ptr<ThrowsSpec> throwsSpec;
   bool signedInt = true;
   /** For TY_INT when LLVM type is not yet set: 0 means default width (64). */
   std::uint16_t intWidth = 0;
@@ -211,6 +228,12 @@ public:
   }
   [[nodiscard]] auto isVarArgs() const -> bool { return varArgs; }
   [[nodiscard]] auto isVariadic() const -> bool { return variadic; }
+  /** A function that may leave with an error instead of its result (`throws`). */
+  [[nodiscard]] auto canThrow() const -> bool { return throwsSpec != nullptr; }
+  [[nodiscard]] auto getThrowsSpec() const -> const std::shared_ptr<ThrowsSpec>& {
+    return throwsSpec;
+  }
+  auto setThrowsSpec(std::shared_ptr<ThrowsSpec> spec) -> void { throwsSpec = std::move(spec); }
   [[nodiscard]] auto isSigned() const -> bool { return signedInt; }
   /** Resolved integer width for TY_INT (defaults to 64 for plain `int`). */
   [[nodiscard]] auto getIntWidth() const -> unsigned {
@@ -371,6 +394,13 @@ public:
           joinTypeNames(fields, ", ",
                         [&](const auto& field) -> Type const* { return spelled(field->type); }) +
           ")";
+      if (throwsSpec != nullptr) {
+        result += " throws";
+        if (!throwsSpec->open && !throwsSpec->errors.empty()) {
+          result += " " + joinTypeNames(throwsSpec->errors, " | ",
+                                        [](Type* error) -> Type const* { return error; });
+        }
+      }
       if (returnType != nullptr && !returnType->is(BaseType::TY_VOID)) {
         result += " -> " + spelled(returnType)->toString();
       }
@@ -506,6 +536,8 @@ private:
     case BaseType::TY_ARRAY:
       return equalOrBothNull(elementType, rhs->elementType, active);
     case BaseType::TY_FUNCTION:
+      // `throws` is not compared: a function that cannot throw is a value of the throwing type
+      // (Typechecker::isAssignableTo and SymbolTable::matchGenericParameter check the direction).
       return functionGenericSignatureEqual(rhs) &&
              fieldsEqual(fields, rhs->fields, false, active) &&
              equalOrBothNull(returnType, rhs->returnType, active);

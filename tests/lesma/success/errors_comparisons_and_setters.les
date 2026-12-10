@@ -1,0 +1,108 @@
+// Comparisons, `[]=` and compound assignments may throw too: each use is inside a `try`.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class Incomparable impl Error {
+  func message() -> str {
+    return "cannot compare"
+  }
+}
+
+class Version {
+  let major: int
+  let known: bool
+
+  func operator ==(other: Version) throws Incomparable -> bool {
+    if not self.known or not other.known {
+      throw Incomparable()
+    }
+    return self.major == other.major
+  }
+
+  func operator <(other: Version) throws Incomparable -> bool {
+    if not self.known or not other.known {
+      throw Incomparable()
+    }
+    return self.major < other.major
+  }
+}
+
+class ReadOnly impl Error {
+  let index: int
+
+  func message() -> str {
+    return "slot ${self.index} is read-only"
+  }
+}
+
+class Slots {
+  var values: list<int> = [0, 0, 0]
+
+  func operator [](index: int) -> int {
+    return self.values[index]
+  }
+
+  func operator []=(index: int, value: int) throws ReadOnly {
+    if index == 0 {
+      throw ReadOnly(index)
+    }
+    self.values[index] = value
+  }
+}
+
+class Overflow impl Error {
+  func message() -> str {
+    return "overflow"
+  }
+}
+
+class Small {
+  let n: int
+
+  func operator +(other: Small) throws Overflow -> Small {
+    if self.n + other.n > 9 {
+      throw Overflow()
+    }
+    return Small(self.n + other.n)
+  }
+}
+
+func main() {
+  let one = Version(1, true)
+  let two = Version(2, true)
+  let unknown = Version(0, false)
+
+  check(try! one < two, 1)
+  check((try? one == unknown) is null, 2)
+  check((try? unknown < one) is null, 3)
+  check(try one != two catch e {
+      false
+    }, 4)
+
+  var slots = Slots()
+  try! slots[1] = 5
+  check(slots[1] == 5, 5)
+  try? slots[0] = 7
+  check(slots[0] == 0, 6)
+  try {
+    slots[2] = 3
+    slots[0] = 1
+    slots[1] = 9
+  } catch e: ReadOnly {
+    check(e.index == 0, 7)
+  }
+  check(slots[2] == 3 and slots[1] == 5, 8)
+
+  var total = Small(4)
+  try! total += Small(3)
+  check(total.n == 7, 9)
+  try? total += Small(5)
+  check(total.n == 7, 10)
+  check((try? (one, 1) == (two, 1)) == false, 13)
+  check((try? (unknown, 1) == (one, 1)) is null, 14)
+}
+
+main()

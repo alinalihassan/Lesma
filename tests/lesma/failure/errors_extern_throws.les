@@ -1,0 +1,3 @@
+func extern puts(text: cstr) throws -> int32
+
+puts("x".cstr())

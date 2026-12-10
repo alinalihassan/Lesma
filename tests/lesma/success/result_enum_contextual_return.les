@@ -1,3 +1,21 @@
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+
+  func unwrap() -> T? {
+    return match self {
+      Ok(value) => value
+      Err(_) => null
+    }
+  }
+  func unwrapOr(defaultValue: T) -> T {
+    return match self {
+      Ok(value) => value
+      Err(_) => defaultValue
+    }
+  }
+}
+
 class Box {
   var value: int
 
@@ -6,40 +24,40 @@ class Box {
   }
 }
 
-func makeOk(value: int) -> Result<int, bool> {
+func makeOk(value: int) -> Outcome<int, bool> {
   return Ok(value)
 }
 
-func makeErr() -> Result<int, bool> {
+func makeErr() -> Outcome<int, bool> {
   return Err(true)
 }
 
-func makeBoxOk(value: int) -> Result<Box, bool> {
+func makeBoxOk(value: int) -> Outcome<Box, bool> {
   return Ok(Box(value))
 }
 
-func makeExplicitOk(value: int) -> Result<int, bool> {
-  return Result<int, bool>.Ok(value)
+func makeExplicitOk(value: int) -> Outcome<int, bool> {
+  return Outcome<int, bool>.Ok(value)
 }
 
-func makeExplicitErr() -> Result<int, bool> {
-  return Result<int, bool>.Err(true)
+func makeExplicitErr() -> Outcome<int, bool> {
+  return Outcome<int, bool>.Err(true)
 }
 
-func makeDottedOk(value: int) -> Result<int, bool> {
-  return Result.Ok(value)
+func makeDottedOk(value: int) -> Outcome<int, bool> {
+  return Outcome.Ok(value)
 }
 
-func makeDottedErr() -> Result<int, bool> {
-  return Result.Err(true)
+func makeDottedErr() -> Outcome<int, bool> {
+  return Outcome.Err(true)
 }
 
-let directOk = Result<int, bool>.Ok(7)
+let directOk = Outcome<int, bool>.Ok(7)
 if directOk.unwrap() != 7 {
   exit(1)
 }
 
-let directErr = Result<int, bool>.Err(true)
+let directErr = Outcome<int, bool>.Err(true)
 if directErr.unwrapOr(9) != 9 {
   exit(2)
 }

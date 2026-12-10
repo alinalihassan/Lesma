@@ -1,6 +1,6 @@
 // Writing JSON files and reading them back, as values and as classes.
 import json
-from json import Json
+from json import Json, JsonError
 
 @derive(Json)
 class Settings {
@@ -8,15 +8,13 @@ class Settings {
   var fontSize: int = 12
 }
 
-func runRoundtrip() -> int {
+func runRoundtrip() throws JsonError -> int {
   let path: str = "tests/lesma/success/json_file_roundtrip_${random(0, 2000000000)}_${random(0, 2000000000)}.json"
   defer file(path).delete()
 
   let payload = Json({"name": "Lesma", "enabled": true, "count": 4, "values": [1, "two", null]})
-  if json.writeFile(path, payload) is not null {
-    return 1
-  }
-  let loaded = json.readFile(path).unwrapOr(Json())
+  try json.writeFile(path, payload)
+  let loaded = try json.readFile(path)
   if loaded["name"].asStr() != "Lesma" or loaded["enabled"].asBool() != true {
     return 3
   }
@@ -26,34 +24,31 @@ func runRoundtrip() -> int {
   if loaded["values"][1].asStr() != "two" or not loaded["values"][2].isNull() {
     return 7
   }
-  if json.writeFile(path, {"theme": "dark"}, 2) is not null {
-    return 8
+  try json.writeFile(path, {"theme": "dark"}, 2)
+  let settings = try json.decodeFile<Settings>(path)
+  if settings.theme != "dark" or settings.fontSize != 12 {
+    return 9
   }
-  match json.decodeFile<Settings>(path) {
-    Ok(settings) => {
-      if settings.theme != "dark" or settings.fontSize != 12 {
-        return 9
-      }
-      if json.writeFile(path, settings) is not null {
-        return 10
-      }
-    }
-    Err(_) => {
-      return 11
-    }
-  }
+  try json.writeFile(path, settings)
   if file(path).text() ?? "" != "{\"theme\":\"dark\",\"fontSize\":12}" {
     return 12
   }
-  match json.readFile("tests/lesma/success/no_such_file.json") {
-    Ok(_) => {
-      return 13
+  let missing = try json.readFile("tests/lesma/success/no_such_file.json") catch err: JsonError {
+    if err.message() != "cannot read 'tests/lesma/success/no_such_file.json'" {
+      return 14
     }
-    Err(err) => {
-      if err.str() != "cannot read 'tests/lesma/success/no_such_file.json'" {
-        return 14
-      }
-    }
+    Json()
+  }
+  if not missing.isNull() {
+    return 13
+  }
+  // A file that cannot be written is an error too.
+  var failed = false
+  try json.writeFile("tests/lesma/success/no_such_dir/out.json", payload) catch err: JsonError {
+    failed = err.message() == "cannot write 'tests/lesma/success/no_such_dir/out.json'"
+  }
+  if not failed {
+    return 16
   }
   file(path).delete()
   if file(path).text() is not null {
@@ -62,4 +57,4 @@ func runRoundtrip() -> int {
   return 0
 }
 
-exit(runRoundtrip())
+exit(try runRoundtrip())

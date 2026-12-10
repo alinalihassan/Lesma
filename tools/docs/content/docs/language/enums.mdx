@@ -1,11 +1,11 @@
 ---
 title: Enums
-description: Enums with plain and payload-carrying variants, methods on enums, generic enums such as the prelude's Result, and matching on them.
+description: Enums with plain and payload-carrying variants, methods on enums, generic enums, and matching on them.
 ---
 
 An enum is a type whose values are one of a fixed set of variants. A variant can be a plain name or
 carry values of its own. This page shows how to declare enums, take them apart with `match`, give
-them methods, and use the prelude's generic `Result` enum for errors.
+them methods, and make them generic.
 
 ## Plain enums
 
@@ -284,49 +284,51 @@ print(e.value())
 A class that holds the nested value works too, and is the usual choice for trees whose nodes have
 fields of their own.
 
-## `Result`: success or error
+## Variant names from the expected type
 
-The prelude declares a generic enum for operations that can fail, available everywhere without an
-import:
-
-```les nocheck
-enum Result<T, E> {
-  Ok(T)
-  Err(E)
-
-  func unwrap() -> T?            // the Ok value, or null
-  func unwrapOr(defaultValue: T) -> T
-}
-```
-
-A function that returns a `Result` can write the bare variant names, because the return type tells
-the compiler which enum they belong to:
+Where the compiler knows which enum a value must be, such as in a `return` of a function that
+returns an enum, you can write the bare variant name. This works for generic enums too, whose type
+arguments then come from the same place:
 
 ```les
-func divide(a: int, b: int) -> Result<int, str> {
-  if b == 0 {
-    return Err("division by zero")
-  }
-  return Ok(a / b)
-}
+enum Either<L, R> {
+  Left(L)
+  Right(R)
 
-for b in [2, 0] {
-  match divide(10, b) {
-    Ok(q) => print("quotient ${q}")
-    Err(message) => print("error: ${message}")
+  func rightOr(fallback: R) -> R {
+    return match self {
+      Left(_) => fallback
+      Right(value) => value
+    }
   }
 }
 
-print(divide(9, 3).unwrapOr(-1))
-print(divide(9, 0).unwrapOr(-1))
+func token(text: str) -> Either<str, int> {
+  let number = text.parseInt()
+  if number is null {
+    return Left(text)
+  }
+  return Right(number)
+}
+
+for text in ["width", "80"] {
+  match token(text) {
+    Left(word) => print("word ${word}")
+    Right(n) => print("number ${n}")
+  }
+}
+
+print(token("12").rightOr(0))
+print(token("auto").rightOr(0))
 ```
 
 There is no `Option` enum: a value that may be missing is an optional type such as `int?`, see
-[Types](/docs/language/types). The standard library's [JSON module](/docs/guides/json) reports
-errors with `Result`.
+[Types](/docs/language/types). An operation that can fail throws an error instead of returning an
+enum, see [Errors](/docs/language/errors).
 
 ## See also
 
 - [Control Flow](/docs/language/control-flow) for every form of `match`.
 - [Classes](/docs/language/classes) when you need fields, constructors or traits.
 - [Traits and Generics](/docs/language/traits-generics) for generic types in general.
+- [Errors](/docs/language/errors) for functions that can fail.

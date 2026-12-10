@@ -373,6 +373,9 @@ auto resolvedTypeForCompletionExpr(const Expression* expr) -> Type* {
   if (auto const* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expr)) {
     return blockExpr->getResolvedType();
   }
+  if (auto const* tryExpr = llvm::dyn_cast_if_present<TryExpr>(expr)) {
+    return tryExpr->getResolvedType();
+  }
   return nullptr;
 }
 

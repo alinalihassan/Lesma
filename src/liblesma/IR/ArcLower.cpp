@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <llvm/ADT/BitVector.h>
+#include <llvm/ADT/ScopeExit.h>
 #include <llvm/Support/SaveAndRestore.h>
 
 #include "liblesma/IR/Effects.h"
@@ -53,6 +54,8 @@ private:
   struct Scope {
     std::vector<LocalId> locals;
     bool isLoopBody = false;
+    /// The body of a `TryStmt`: a throw inside leaves the scopes up to this one.
+    bool isTryBody = false;
   };
 
   const Program& program;
@@ -61,6 +64,16 @@ private:
   std::vector<Scope> scopes;
   /// The temporaries of the statement being lowered.
   std::vector<LocalId>* temporaries = nullptr;
+  /// The temporaries of every statement (and condition) around the one being lowered, outermost
+  /// first: those already made when control leaves in the middle of them (a `return` in a
+  /// `match` arm, an error) are released there.
+  std::vector<std::vector<LocalId>*> temporaryLevels;
+  /// For each `TryStmt` whose body is being lowered: how many of \c temporaryLevels are outside
+  /// it.
+  std::vector<std::size_t> tryLevels;
+  /// While the body of a `TryStmt` is analyzed for moves: what is live where its handler starts,
+  /// which every throw in the body may go to.
+  const llvm::BitVector* throwLive = nullptr;
   std::unordered_set<LocalId> reassignedParameters;
   /// Immutable locals proven to safely borrow an existing reference for their entire lifetime
   /// (no retain on init, no release on scope exit).
@@ -222,7 +235,8 @@ private:
       if (eid == INVALID_ID) {
         return false;
       }
-      if (std::holds_alternative<BlockExpr>(fn.exprs[eid].payload)) {
+      if (std::holds_alternative<BlockExpr>(fn.exprs[eid].payload) ||
+          std::holds_alternative<ErrorCheck>(fn.exprs[eid].payload)) {
         return true;
       }
       bool found = false;
@@ -283,6 +297,11 @@ private:
                     self(self, sp.registered, counts);
                   } else if constexpr (std::is_same_v<T, CoroFinishStmt>) {
                     self(self, sp.wake, counts);
+                  } else if constexpr (std::is_same_v<T, ThrowStmt>) {
+                    self(self, sp.error, counts);
+                  } else if constexpr (std::is_same_v<T, TryStmt>) {
+                    selfBlk(selfBlk, sp.body);
+                    selfBlk(selfBlk, sp.handler);
                   }
                 },
                 fn.stmts[sid].payload);
@@ -328,6 +347,14 @@ private:
       }
       if (const auto* take = std::get_if<TakeLocal>(&p)) {
         live.set(take->id);
+        return;
+      }
+      if (const auto* check = std::get_if<ErrorCheck>(&p)) {
+        // After the call, control may go to the handler instead: what it reads is live here.
+        if (throwLive != nullptr) {
+          live |= *throwLive;
+        }
+        selfExpr(selfExpr, selfBlk, check->value, live, breakLive, continueLive, record);
         return;
       }
       if (const auto* sc = std::get_if<ShortCircuit>(&p)) {
@@ -413,6 +440,29 @@ private:
         } else if (std::holds_alternative<TrapStmt>(sp) ||
                    std::holds_alternative<ProgramEndStmt>(sp)) {
           live.reset();
+        } else if (const auto* thrown = std::get_if<ThrowStmt>(&sp)) {
+          if (throwLive != nullptr) {
+            live = *throwLive;
+          } else {
+            live.reset();
+          }
+          if (record) {
+            std::unordered_map<LocalId, std::uint32_t> counts;
+            countReads(countReads, thrown->error, counts);
+            recordExpr(recordExpr, thrown->error, live, counts);
+          }
+          selfExpr(selfExpr, selfBlk, thrown->error, live, breakLive, continueLive, record);
+        } else if (const auto* attempt = std::get_if<TryStmt>(&sp)) {
+          llvm::BitVector handlerLive = live;
+          selfBlk(selfBlk, selfExpr, attempt->handler, handlerLive, breakLive, continueLive,
+                  record);
+          llvm::BitVector bodyLive = live;
+          {
+            llvm::SaveAndRestore<const llvm::BitVector*> const toHandler(throwLive, &handlerLive);
+            selfBlk(selfBlk, selfExpr, attempt->body, bodyLive, breakLive, continueLive, record);
+          }
+          live = std::move(bodyLive);
+          live |= handlerLive;
         } else if (const auto* finish = std::get_if<CoroFinishStmt>(&sp)) {
           live.reset();
           selfExpr(selfExpr, selfBlk, finish->wake, live, breakLive, continueLive, record);
@@ -610,6 +660,7 @@ private:
     case IntrinsicId::StrRtToLower:
     case IntrinsicId::StrRtToUpper:
     case IntrinsicId::RegexRtReplace:
+    case IntrinsicId::ErrorTake:
       return true;
     default:
       return false;
@@ -619,6 +670,8 @@ private:
   /// The argument of a buffer intrinsic that the buffer keeps.
   static auto intrinsicStoresArgument(IntrinsicId id) -> std::optional<std::size_t> {
     switch (id) {
+    case IntrinsicId::DestroyUnbuilt:
+      return 0U;
     case IntrinsicId::BufferPush:
       return 1U;
     case IntrinsicId::BufferSet:
@@ -674,8 +727,18 @@ private:
             // The value moves into a box of its own.
             p.value = use(p.value, Use::Take);
             owned();
+          } else if constexpr (std::is_same_v<T, ErrorCheck>) {
+            // Held as the call's result is; an error leaves through the block instead.
+            Ownership const inner = lower(p.value);
+            ownership = managed ? inner : Ownership::None;
+            if (!managed && inner == Ownership::Owned) {
+              p.value = holdTemporary(p.value);
+            }
+            lowerBlock(p.onError, false, false);
+          } else if constexpr (std::is_same_v<T, TraitIs> || std::is_same_v<T, ClassIs>) {
+            p.value = use(p.value, Use::Borrow);
           } else if constexpr (std::is_same_v<T, Cast> || std::is_same_v<T, UnionWrap> ||
-                               std::is_same_v<T, UnionExtract>) {
+                               std::is_same_v<T, UnionExtract> || std::is_same_v<T, TraitUnbox>) {
             // The same reference seen as another type: it is held the way the operand is.
             Ownership const inner = lower(p.value);
             ownership = managed ? (inner == Ownership::None ? Ownership::Borrowed : inner)
@@ -688,15 +751,13 @@ private:
             ownership = managed ? (inner == Ownership::None ? Ownership::Borrowed : inner)
                                 : Ownership::None;
           } else if constexpr (std::is_same_v<T, EnumMake>) {
-            for (ExprId& element : p.payloads) {
-              element = use(element, Use::Take);
+            if (takeEach(p.payloads)) {
+              owned();
             }
-            owned();
           } else if constexpr (std::is_same_v<T, TupleMake>) {
-            for (ExprId& element : p.elements) {
-              element = use(element, Use::Take);
+            if (takeEach(p.elements)) {
+              owned();
             }
-            owned();
           } else if constexpr (std::is_same_v<T, ClosureMake>) {
             for (ExprId& capture : p.captures) {
               // A shared variable is captured as its box, which the emitter retains.
@@ -795,6 +856,49 @@ private:
     return ownership;
   }
 
+  /// Whether evaluating \p id may end in an error leaving it (a call that can throw, a `throw`).
+  auto mayThrowOut(ExprId id) const -> bool {
+    if (id == INVALID_ID) {
+      return false;
+    }
+    const ExprPayload& payload = fn.exprs[id].payload;
+    if (std::holds_alternative<ErrorCheck>(payload)) {
+      return true;
+    }
+    bool found = false;
+    if (const auto* block = std::get_if<BlockExpr>(&payload)) {
+      found = blockMayThrowOut(block->block);
+    }
+    forEachChildExpr(fn.exprs[id], [&](ExprId child) { found = found || mayThrowOut(child); });
+    return found;
+  }
+
+  auto blockMayThrowOut(BlockId block) const -> bool {
+    for (StmtId sid : fn.blocks[block].stmts) {
+      bool found = std::holds_alternative<ThrowStmt>(fn.stmts[sid].payload);
+      forEachStmtChild(
+          fn.stmts[sid], [&](ExprId child) { found = found || mayThrowOut(child); },
+          [&](BlockId child) { found = found || blockMayThrowOut(child); });
+      if (found) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// The elements an aggregate takes; false when it holds them borrowed instead. When an element
+  /// after the first may throw, each is a temporary (which an error releases) and the aggregate
+  /// is borrowed: what takes it retains it whole, once every element is there.
+  auto takeEach(llvm::SmallVectorImpl<ExprId>& elements) -> bool {
+    bool const laterMayThrow =
+        std::any_of(elements.begin() + (elements.empty() ? 0 : 1), elements.end(),
+                    [this](ExprId element) { return mayThrowOut(element); });
+    for (ExprId& element : elements) {
+      element = use(element, laterMayThrow ? Use::Argument : Use::Take);
+    }
+    return !laterMayThrow;
+  }
+
   /// \p id, an owned value read through a view that is not itself counted (a number read out of
   /// a union that could also hold an object): kept until the statement ends.
   auto holdTemporary(ExprId id) -> ExprId {
@@ -828,7 +932,9 @@ private:
     std::vector<LocalId> used;
     std::vector<LocalId>* const outer = temporaries;
     temporaries = &used;
+    temporaryLevels.push_back(&used);
     ExprId const value = use(id, Use::Borrow);
+    temporaryLevels.pop_back();
     temporaries = outer;
     if (used.empty()) {
       return value;
@@ -846,9 +952,11 @@ private:
     return addExpr(type, span, Ownership::None, LocalRef{held});
   }
 
-  auto lowerBlock(BlockId block, bool isLoopBody, bool isFunctionBody) -> void {
+  auto lowerBlock(BlockId block, bool isLoopBody, bool isFunctionBody, bool isTryBody = false)
+      -> void {
     Scope scope;
     scope.isLoopBody = isLoopBody;
+    scope.isTryBody = isTryBody;
     for (LocalId local : fn.blocks[block].declaredLocals) {
       if (isManaged(local)) {
         scope.locals.push_back(local);
@@ -891,6 +999,8 @@ private:
     std::vector<LocalId> used;
     // A statement inside an expression of another (a `match` arm) has temporaries of its own.
     llvm::SaveAndRestore<std::vector<LocalId>*> const inStatement(temporaries, &used);
+    temporaryLevels.push_back(&used);
+    llvm::scope_exit const leaveLevel([this] { temporaryLevels.pop_back(); });
     auto releaseTemporaries = [&] {
       for (LocalId slot : used) {
         releaseLocal(out, slot, span, /*clearSlot=*/false);
@@ -997,12 +1107,46 @@ private:
         }
       }
       releaseTemporaries();
+      // A `return` inside an expression (a `match` arm): what the statements around it made.
+      releaseOuterTemporaries(out, 0U, span);
       for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
         releaseScope(out, *it, span);
       }
       fn.stmts[id].payload = std::move(payload);
       out.push_back(id);
       return true;
+    }
+    if (auto* thrown = std::get_if<ThrowStmt>(&payload)) {
+      // The error is held while what the code it leaves made is released: a `deinit` that runs
+      // then may itself throw and catch.
+      Type* const type = fn.exprs[thrown->error].type;
+      ExprId const value = use(thrown->error, Use::Take);
+      LocalId const held = newSlot(type, span, "thrown");
+      addStmt(out, span,
+              AssignStmt{.target = Place{.kind = PlaceKind::Local, .local = held, .type = type},
+                         .value = value,
+                         .isInit = true});
+      releaseTemporaries();
+      releaseOuterTemporaries(out, tryLevels.empty() ? 0U : tryLevels.back(), span);
+      for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+        releaseScope(out, *it, span);
+        if (it->isTryBody) {
+          break;
+        }
+      }
+      thrown->error = addExpr(type, span, Ownership::Owned, LocalRef{held});
+      fn.stmts[id].payload = std::move(payload);
+      out.push_back(id);
+      return true;
+    }
+    if (auto* attempt = std::get_if<TryStmt>(&payload)) {
+      tryLevels.push_back(temporaryLevels.size());
+      lowerBlock(attempt->body, false, false, /*isTryBody=*/true);
+      tryLevels.pop_back();
+      lowerBlock(attempt->handler, false, false);
+      fn.stmts[id].payload = std::move(payload);
+      out.push_back(id);
+      return false;
     }
     if (std::holds_alternative<BreakStmt>(payload) ||
         std::holds_alternative<ContinueStmt>(payload)) {
@@ -1054,6 +1198,21 @@ private:
     }
     out.push_back(id);
     return std::holds_alternative<TrapStmt>(payload);
+  }
+
+  /// Releases the temporaries the statements around the current one made so far, from level
+  /// \p first of \c temporaryLevels on (the current statement's own are not among them).
+  auto releaseOuterTemporaries(std::vector<StmtId>& out, std::size_t first, llvm::SMRange span)
+      -> void {
+    if (temporaryLevels.size() < 2U) {
+      return;
+    }
+    for (std::size_t level = temporaryLevels.size() - 1U; level-- > first;) {
+      const std::vector<LocalId>& made = *temporaryLevels[level];
+      for (auto it = made.rbegin(); it != made.rend(); ++it) {
+        releaseLocal(out, *it, span, /*clearSlot=*/false);
+      }
+    }
   }
 
   /// The temporaries \p used of a statement whose variable may point into them: each moves into
@@ -1122,7 +1281,9 @@ public:
         if (eid == INVALID_ID) {
           return false;
         }
-        if (std::holds_alternative<BlockExpr>(fn.exprs[eid].payload)) {
+        // An error may leave there, before the parameter is stored.
+        if (std::holds_alternative<BlockExpr>(fn.exprs[eid].payload) ||
+            std::holds_alternative<ErrorCheck>(fn.exprs[eid].payload)) {
           return true;
         }
         bool found = false;

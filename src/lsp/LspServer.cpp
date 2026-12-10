@@ -817,6 +817,9 @@ auto expressionType(const AnalysisView& view, unsigned offset, const Expression*
   if (auto const* block = llvm::dyn_cast<BlockExpr>(expr)) {
     return block->getResolvedType();
   }
+  if (auto const* tryExpr = llvm::dyn_cast<TryExpr>(expr)) {
+    return tryExpr->getResolvedType();
+  }
   if (auto const* sip = llvm::dyn_cast<StringInterpolation>(expr)) {
     return sip->getResolvedStrClassType() != nullptr ? sip->getResolvedStrClassType()
                                                      : root->lookupType("str");

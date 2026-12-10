@@ -1,0 +1,12 @@
+class A impl Error {
+  func message() -> str {
+    return "nothing handles this"
+  }
+}
+
+func fail() throws A {
+  throw A()
+}
+
+// Compiles; the program stops with the error (exit code 1).
+try fail()

@@ -1,0 +1,23 @@
+class Incomparable impl Error {
+  func message() -> str {
+    return "cannot compare"
+  }
+}
+
+class Version {
+  let major: int
+
+  func operator <(other: Version) throws Incomparable -> bool {
+    throw Incomparable()
+  }
+}
+
+// Generic code uses `<` without `try`: it does not compile for a type whose `<` throws.
+func smaller<T>(a: T, b: T) -> T {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+print(smaller(Version(1), Version(2)).major)

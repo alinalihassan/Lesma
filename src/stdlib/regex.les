@@ -182,7 +182,7 @@ func rxAppend(dst: list<int>, src: list<int>) {
 /**
  * An error compiling a regular expression: what is wrong and the byte offset in the pattern.
  */
-export class RegexError impl Display {
+export class RegexError impl Error, Display {
   private var text: str
   private var offset: int
 
@@ -1894,10 +1894,12 @@ class RegexTemplate {
 /**
  * Compiles a pattern (Python `re` / JavaScript-style syntax). flags is a string of letters, in
  * any combination (e.g. "im"): "i" ignore ASCII case, "m" multiline (`^` and `$` also match at
- * line breaks), "s" dotAll (`.` also matches "\n"); "" (the default) sets none. Errors report
- * the problem and its byte offset in the pattern (-1 for an unknown flag).
+ * line breaks), "s" dotAll (`.` also matches "\n"); "" (the default) sets none.
+ *
+ * @throws RegexError For an invalid pattern (with the problem and its byte offset in the pattern)
+ *   or an unknown flag (offset -1).
  */
-export func compile(pattern: str, flags: str = "") -> Result<Regex, RegexError> {
+export func compile(pattern: str, flags: str = "") throws RegexError -> Regex {
   let compiler = RegexCompiler(pattern)
   var j: int = 0
   while j < flags.len() {
@@ -1909,15 +1911,15 @@ export func compile(pattern: str, flags: str = "") -> Result<Regex, RegexError> 
     } else if f == 115 {
       compiler.dotAll = true
     } else {
-      return Result<Regex, RegexError>.Err(RegexError("unknown flag '${flags[j]}'", -1))
+      throw RegexError("unknown flag '${flags[j]}'", -1)
     }
     j += 1
   }
   let prog = compiler.compileAll()
   if compiler.failed {
-    return Result<Regex, RegexError>.Err(RegexError(compiler.errText, compiler.errPos))
+    throw RegexError(compiler.errText, compiler.errPos)
   }
-  return Result<Regex, RegexError>.Ok(Regex(pattern, compiler, prog))
+  return Regex(pattern, compiler, prog)
 }
 
 /** Escapes every regex metacharacter in text so it matches literally. */
@@ -1948,103 +1950,78 @@ export func escape(text: str) -> str {
 var regexCache: dict<str, Regex> = {}
 
 // Compiled patterns for the module-level helpers (cleared when it grows past 64 entries).
-func cachedRegex(pattern: str) -> Regex? {
+func cachedRegex(pattern: str) throws RegexError -> Regex {
   let hit = regexCache.get(pattern)
   if hit is not null {
     return hit
   }
-  let compiled = compile(pattern)
-  return match compiled {
-    Result.Ok(re) => {
-      if regexCache.len() >= 64 {
-        regexCache.clear()
-      }
-      regexCache[pattern] = re
-      re
-    }
-    Result.Err(_) => null
+  let re = try compile(pattern)
+  if regexCache.len() >= 64 {
+    regexCache.clear()
   }
+  regexCache[pattern] = re
+  return re
 }
 
-/** Whether pattern matches anywhere in text (false for an invalid pattern). */
-export func test(pattern: str, text: str) -> bool {
-  let re = cachedRegex(pattern)
-  if re is not null {
-    return re.test(text)
-  }
-  return false
+// The module-level helpers below compile pattern once (and keep it for the next call) and throw
+// a RegexError when it is invalid.
+
+/** Whether pattern matches anywhere in text. */
+export func test(pattern: str, text: str) throws RegexError -> bool {
+  return (try cachedRegex(pattern)).test(text)
 }
 
-/** The first match of pattern in text, or null (also for an invalid pattern). */
-export func search(pattern: str, text: str) -> Match? {
-  let re = cachedRegex(pattern)
-  if re is not null {
-    return re.search(text)
-  }
-  return null
+/** The first match of pattern in text, or null when there is none. */
+export func search(pattern: str, text: str) throws RegexError -> Match? {
+  return (try cachedRegex(pattern)).search(text)
 }
 
-/** A match of pattern at the start of text, or null (also for an invalid pattern). */
-export func prefixMatch(pattern: str, text: str) -> Match? {
-  let re = cachedRegex(pattern)
-  if re is not null {
-    return re.prefixMatch(text)
-  }
-  return null
+/** A match of pattern at the start of text, or null when there is none. */
+export func prefixMatch(pattern: str, text: str) throws RegexError -> Match? {
+  return (try cachedRegex(pattern)).prefixMatch(text)
 }
 
-/** A match of pattern covering all of text, or null (also for an invalid pattern). */
-export func fullMatch(pattern: str, text: str) -> Match? {
-  let re = cachedRegex(pattern)
-  if re is not null {
-    return re.fullMatch(text)
-  }
-  return null
+/** A match of pattern covering all of text, or null when there is none. */
+export func fullMatch(pattern: str, text: str) throws RegexError -> Match? {
+  return (try cachedRegex(pattern)).fullMatch(text)
 }
 
-/** Every non-overlapping match of pattern in text (empty for an invalid pattern). */
-export func findAll(pattern: str, text: str) -> list<Match> {
-  let re = cachedRegex(pattern)
-  if re is not null {
-    return re.findAll(text)
-  }
-  return []
+/** Every non-overlapping match of pattern in text. */
+export func findAll(pattern: str, text: str) throws RegexError -> list<Match> {
+  return (try cachedRegex(pattern)).findAll(text)
 }
 
 /**
  * Replaces the first limit matches of pattern in text (every match when limit < 0, the
  * default), like Python's `re.sub`; replacement uses the syntax of `Regex.replace` (`$1` inserts
- * group 1). text is returned unchanged for an invalid pattern.
+ * group 1).
  */
-export func replace(pattern: str, text: str, replacement: str, limit: int = -1) -> str {
-  let re = cachedRegex(pattern)
-  if re is not null {
-    return re.replace(text, replacement, limit)
-  }
-  return text
+export func replace(
+  pattern: str,
+  text: str,
+  replacement: str,
+  limit: int = -1,
+) throws RegexError -> str {
+  return (try cachedRegex(pattern)).replace(text, replacement, limit)
 }
 
 /**
  * Replaces the first limit matches of pattern in text (every match when limit < 0, the
- * default) with what f returns for each. text is returned unchanged for an invalid pattern.
+ * default) with what f returns for each.
  */
-export func replace(pattern: str, text: str, f: func(Match) -> str, limit: int = -1) -> str {
-  let re = cachedRegex(pattern)
-  if re is not null {
-    return re.replace(text, f, limit)
-  }
-  return text
+export func replace(
+  pattern: str,
+  text: str,
+  f: func(Match) -> str,
+  limit: int = -1,
+) throws RegexError -> str {
+  return (try cachedRegex(pattern)).replace(text, f, limit)
 }
 
 /**
  * Splits text around the first limit matches of pattern (every match when limit <= 0, the
  * default), like Python's `re.split`: `regex.split("\\s*,\\s*", "a , b,c")` is ["a", "b", "c"].
- * [text] for an invalid pattern.
  */
-export func split(pattern: str, text: str, limit: int = 0) -> list<str> {
-  let re = cachedRegex(pattern)
-  if re is not null {
-    return re.split(text, limit)
-  }
-  return [text]
+export func split(pattern: str, text: str, limit: int = 0) throws RegexError -> list<str> {
+  return (try cachedRegex(pattern)).split(text, limit)
 }

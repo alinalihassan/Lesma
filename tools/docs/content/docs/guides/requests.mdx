@@ -15,30 +15,47 @@ install it with `curl` (the runtime package is enough).
 ```les nocheck
 import requests
 
-let r = requests.get("https://api.github.com/repos/alinalihassan/Lesma")
+let r = try requests.get("https://api.github.com/repos/alinalihassan/Lesma")
 if r.ok() {
     print(r.status)                              // 200
     print(r.header("content-type") ?? "")        // application/json; charset=utf-8
     print(r.text.len())
 } else {
-    print(r.error ?? "HTTP ${r.status}")
+    print("HTTP ${r.status}")
 }
 ```
 
-Every call returns a **`Response`**; nothing throws. Check it the way you would in Python:
+Every response is a **`Response`**, whatever its status: a 404 or a 500 is an answer from the
+server, so check `ok()` or `status` the way you would in Python:
 
 | Member | Meaning |
 | --- | --- |
-| `status` | HTTP status code; **0** when no response arrived |
-| `ok()` | a response arrived with a 2xx status |
+| `status` | HTTP status code |
+| `ok()` | the status is 2xx |
 | `text` | the body as text |
 | `content` | the body's bytes, `list<uint8>`: images, archives, any binary data |
 | `headers` | `dict<str, str>` with lowercase names (repeated headers joined with `", "`) |
 | `header(name)` | one header, case-insensitive, or `null` |
 | `url` | the final URL after redirects |
-| `error` | why there is no response (DNS failure, refused connection, timeout, TLS), else `null` |
 | `elapsed` | seconds the request took |
-| `json()` | the body parsed as JSON (`Result<Json, JsonError>`); `json<T>()` decodes it into a `@derive(Json)` class |
+| `json()` | the body parsed as JSON; `json<T>()` decodes it into a `@derive(Json)` class. Both throw a `JsonError` when the body does not fit |
+
+When no response arrives at all (a bad URL, a name that does not resolve, a refused connection,
+a timeout, a TLS failure), the call [throws](/docs/language/errors) a **`RequestError`**, as
+Python's `requests` raises `ConnectionError` and `Timeout`. It has the request's `method` and `url`
+and libcurl's `reason`; its `message()` has all three:
+
+```les nocheck
+import requests
+from requests import RequestError
+
+try {
+    let r = requests.get("http://127.0.0.1:1/")
+    print(r.status)
+} catch e: RequestError {
+    print(e.message())   // GET http://127.0.0.1:1/ failed: Couldn't connect to server
+}
+```
 
 The other verbs work the same way: `requests.post(url, body)`, `requests.put`, `requests.patch`,
 `requests.delete(url)`, `requests.head(url)`, and `requests.get(url, headers)` /
@@ -50,13 +67,11 @@ The other verbs work the same way: `requests.post(url, body)`, `requests.put`, `
 import requests
 from requests import Request
 
-let created = requests.postJson("https://httpbin.org/post", {"name": "Ada", "admin": false})
-match created.json() {
-    Ok(body) => print(body["json"]["name"].asStr() ?? "")
-    Err(err) => print(err)
-}
+let created = try requests.postJson("https://httpbin.org/post", {"name": "Ada", "admin": false})
+let body = try created.json()
+print(body["json"]["name"].asStr() ?? "")
 
-let login = Request("POST", "https://httpbin.org/post")
+let login = try Request("POST", "https://httpbin.org/post")
     .form({"user": "ada", "remember": "yes"})
     .send()
 ```
@@ -67,12 +82,13 @@ let login = Request("POST", "https://httpbin.org/post")
 
 ## Full control with `Request`
 
-`Request(method, url)` collects options and `send()` performs it:
+`Request(method, url)` collects options and `send()` performs it (and throws a `RequestError`
+when no response arrives):
 
 ```les nocheck
 from requests import Request
 
-let r = Request("GET", "https://httpbin.org/get")
+let r = try Request("GET", "https://httpbin.org/get")
     .param("q", "lesma lang")          // ?q=lesma+lang
     .header("Accept", "application/json")
     .header("Authorization", "Bearer my-token")  // or .auth("user", "password") for basic auth
@@ -90,12 +106,13 @@ only).
 
 `requests.download(url, path)` (or `Request(...).download(path)`, `session.download(url, path)`)
 writes the body to a file as it arrives, so a large or binary file never has to fit in memory. The
-response's `text` and `content` are then empty; check `ok()`, since an error page is saved too:
+response's `text` and `content` are then empty; check `ok()`, since an error page is saved too. A
+file that cannot be written is a `RequestError`:
 
 ```les nocheck
 import requests
 
-let r = requests.download("https://www.python.org/static/img/python-logo.png", "logo.png")
+let r = try requests.download("https://www.python.org/static/img/python-logo.png", "logo.png")
 if not r.ok() {
     print("download failed: ${r.status}")
 }
@@ -110,9 +127,9 @@ connections:
 from requests import Session
 
 let api = Session("https://httpbin.org").header("X-Api-Key", "secret").timeout(10.0)
-let first = api.get("/cookies/set?session=abc")
-let second = api.get("/cookies")        // sends session=abc
-let custom = api.send(api.request("PUT", "/put").body("data"))
+let first = try api.get("/cookies/set?session=abc")
+let second = try api.get("/cookies")        // sends session=abc
+let custom = try api.send(api.request("PUT", "/put").body("data"))
 api.close()
 ```
 

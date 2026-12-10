@@ -377,7 +377,7 @@ comes from the `json` module):
 | `Display` | `func str() -> str` | `print(x)`, `"${x}"`, and printing lists of `x` |
 | `Iterable<T>` | `func iter() -> Iterator<T>` | `for item in x` |
 | `Iterator<T>` | `func next() -> T?` | Produces the values of a `for` loop, `null` at the end |
-| `JsonConvertible<T>` (`json`) | `static func fromJson(value: Json) -> Result<T, JsonError>`, `func toJson() -> Json` | `json.decode<T>`, `json.encode`, `json.decodeFile<T>`, `json.writeFile` |
+| `JsonConvertible<T>` (`json`) | `static func fromJson(value: Json) throws JsonError -> T`, `func toJson() -> Json` | `json.decode<T>`, `json.encode`, `json.decodeFile<T>`, `json.writeFile` |
 
 ### Display
 
@@ -483,12 +483,12 @@ class User impl JsonConvertible<User> {
     self.age = age
   }
 
-  static func fromJson(value: Json) -> Result<User, JsonError> {
+  static func fromJson(value: Json) throws -> User {
     let parts = (value.asStr() ?? "").split(":")
     if parts.len() != 2 {
-      return Result<User, JsonError>.Err(JsonError("expected \"name:age\""))
+      throw JsonError("expected \"name:age\"")
     }
-    return Result<User, JsonError>.Ok(User(parts[0], parts[1].parseInt() ?? 0))
+    return User(parts[0], parts[1].parseInt() ?? 0)
   }
 
   func toJson() -> Json {
@@ -498,14 +498,15 @@ class User impl JsonConvertible<User> {
 
 print(json.encode([User("Ada", 36).toJson().value]))
 
-match json.decode<User>("\"Alan:41\"") {
-  Ok(user) => print("${user.name} is ${user.age}")
-  Err(e) => print("error: ${e}")
+let user = try json.decode<User>("\"Alan:41\"") catch e: JsonError {
+  print("error: ${e.message()}")
+  User("nobody", 0)
 }
+print("${user.name} is ${user.age}")
 ```
 
 ## See also
 
 - [Classes](/docs/language/classes) for constructors, inheritance and operators.
-- [Enums](/docs/language/enums) for generic enums and `Result`.
+- [Enums](/docs/language/enums) for generic enums.
 - [Modules](/docs/language/modules) for sharing traits and generic classes between files.

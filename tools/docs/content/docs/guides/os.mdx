@@ -35,8 +35,8 @@ import os
 
 let home = os.env("HOME")                  // str?: null when it is not set
 let level = os.env("LOG_LEVEL") ?? "info"  // with a fallback
-os.setEnv("APP_MODE", "test")              // also seen by commands run below
-os.unsetEnv("APP_MODE")
+try os.setEnv("APP_MODE", "test")          // also seen by commands run below
+try os.unsetEnv("APP_MODE")
 print("home: ${home ?? "unset"}, log level: ${level}")
 ```
 
@@ -86,7 +86,7 @@ runs a command attached to the terminal and returns its exit code.
 
 | Function | Example |
 | --- | --- |
-| `os.cwd()` / `os.chdir(path)` | current directory / change it (`false` if it fails) |
+| `os.cwd()` / `os.chdir(path)` | current directory / change it (throws an `OsError` if it cannot) |
 | `os.platform()` | `"macos"`, `"linux"` |
 | `os.arch()` | `"arm64"`, `"x86_64"` |
 | `os.hostname()`, `os.pid()`, `os.cpuCount()` | |

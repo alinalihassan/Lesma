@@ -19,13 +19,13 @@ class Pair impl JsonConvertible<Pair> {
     self.age = age
   }
 
-  static func fromJson(value: Json) -> Result<Pair, JsonError> {
+  static func fromJson(value: Json) throws JsonError -> Pair {
     let name = value[0].asStr()
     let age = value[1].asInt()
     if name is null or age is null {
-      return Result<Pair, JsonError>.Err(JsonError("a pair is [name, age]"))
+      throw JsonError("a pair is [name, age]")
     }
-    return Result<Pair, JsonError>.Ok(Pair(name, age))
+    return Pair(name, age)
   }
 
   func toJson() -> Json {
@@ -34,7 +34,7 @@ class Pair impl JsonConvertible<Pair> {
 }
 
 let text = "{\"name\":\"Lesma\",\"active\":true,\"count\":3,\"ratio\":2.5,\"note\":null,\"items\":[1,false,null,\"line\\nnext\"],\"nested\":{\"ok\":true}}"
-let root = json.parse(text).unwrapOr(Json())
+let root = try json.parse(text)
 if not root.isObject() {
   exit(1)
 }
@@ -92,7 +92,7 @@ if not encoded.contains("\\\"") or not encoded.contains("\\\\") or not encoded.c
 if not encoded.contains("\\r") or not encoded.contains("\\t") {
   exit(31)
 }
-let roundTrip = json.parse(encoded).unwrapOr(Json())
+let roundTrip = try json.parse(encoded)
 if roundTrip["quote"].asStr() != "\"" or roundTrip["newline"].asStr() != "a\nb" {
   exit(21)
 }
@@ -119,44 +119,28 @@ if json.encode(list) != "[1,\"two\"]" {
   exit(25)
 }
 
-// Brace ambiguity: after `=>`, `{` parses as a dict literal when it looks like `{ "k": … }`.
-let braceArmDict: dict<str, JsonValue> = match json.parse("{}") {
-  Result.Ok(v) => {"k": 1}
-  Result.Err(_) => {
-    exit(28)
-    let empty: dict<str, JsonValue> = {}
-    empty
-  }
+let user = try json.decode<User>("{\"name\":\"Ada\",\"age\":37}")
+if user.name != "Ada" or user.age != 37 {
+  exit(30)
 }
-if braceArmDict["k"] != 1 {
-  exit(29)
+if json.encode(user) != "{\"name\":\"Ada\",\"age\":37}" {
+  exit(32)
 }
 
-match json.decode<User>("{\"name\":\"Ada\",\"age\":37}") {
-  Ok(user) => {
-    if user.name != "Ada" or user.age != 37 {
-      exit(30)
-    }
-    if json.encode(user) != "{\"name\":\"Ada\",\"age\":37}" {
-      exit(32)
-    }
-  }
-  Err(_) => exit(33)
+let pair = try json.decode<Pair>("[\"Grace\", 85]")
+if pair.name != "Grace" or pair.age != 85 or json.encode(pair) != "[\"Grace\",85]" {
+  exit(34)
 }
-
-match json.decode<Pair>("[\"Grace\", 85]") {
-  Ok(pair) => {
-    if pair.name != "Grace" or pair.age != 85 or json.encode(pair) != "[\"Grace\",85]" {
-      exit(34)
-    }
+func pairError(text: str) -> str {
+  let decoded = try json.decode<Pair>(text) catch err: JsonError {
+    return err.message()
   }
-  Err(_) => exit(35)
+  return "decoded"
 }
-match json.decode<Pair>("[\"Grace\"]") {
-  Ok(_) => exit(36)
-  Err(err) => {
-    if err.str() != "a pair is [name, age]" {
-      exit(37)
-    }
-  }
+if pairError("[\"Grace\"]") != "a pair is [name, age]" {
+  exit(37)
+}
+// Text that is not JSON never reaches `fromJson`.
+if (try? json.decode<Pair>("[\"Grace\",")) is not null {
+  exit(38)
 }

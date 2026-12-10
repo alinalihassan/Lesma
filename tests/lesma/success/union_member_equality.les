@@ -30,11 +30,7 @@ func kind(value: JsonValue) -> str {
     _ => "other"
   }
 }
-match json.parse("[\"yes\", true, 1, null, 2.5, \"no\"]") {
-  Result.Ok(items) => {
-    for item in items.asList() {
-      print(kind(item.value))
-    }
-  }
-  Result.Err(e) => print(e)
+let items = try json.parse("[\"yes\", true, 1, null, 2.5, \"no\"]")
+for item in items.asList() {
+  print(kind(item.value))
 }

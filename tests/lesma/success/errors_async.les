@@ -1,0 +1,53 @@
+// An `async func` that `throws`: its error reaches whoever awaits its task.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class Oops impl Error {
+  let n: int
+
+  func message() -> str {
+    return "oops ${self.n}"
+  }
+}
+
+async func fetch(n: int) throws Oops -> int {
+  if n > 2 {
+    throw Oops(n)
+  }
+  return n * 10
+}
+
+async func sum(upTo: int) throws -> int {
+  var total = 0
+  for i in range(upTo) {
+    total += try await fetch(i)
+  }
+  return total
+}
+
+async func quiet() throws {
+  // Calling the function does not throw: awaiting its task does.
+  let task = fetch(9)
+  try await task
+}
+
+async func safe(upTo: int) -> int {
+  return try await sum(upTo) catch e {
+    0 - e.message().len()
+  }
+}
+
+check((try await sum(3)) == 30, 1)
+check((try? await sum(5)) is null, 2)
+check(await safe(2) == 10, 3)
+check(await safe(6) == 0 - 6, 4)
+var message = ""
+try {
+  await quiet()
+} catch e {
+  message = e.message()
+}
+check(message == "oops 9", 5)

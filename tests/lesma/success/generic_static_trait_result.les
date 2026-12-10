@@ -1,5 +1,17 @@
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+
+  func unwrap() -> T? {
+    return match self {
+      Ok(value) => value
+      Err(_) => null
+    }
+  }
+}
+
 trait Codec<T> {
-  static func decode(value: int) -> Result<T, str>
+  static func decode(value: int) -> Outcome<T, str>
 }
 
 class Box impl Codec<Box> {
@@ -9,12 +21,12 @@ class Box impl Codec<Box> {
     self.value = value
   }
 
-  static func decode(value: int) -> Result<Box, str> {
-    return Result.Ok(Box(value))
+  static func decode(value: int) -> Outcome<Box, str> {
+    return Outcome.Ok(Box(value))
   }
 }
 
-func decode_with_trait<T: Codec>(value: int) -> Result<T, str> {
+func decode_with_trait<T: Codec>(value: int) -> Outcome<T, str> {
   return T.decode(value)
 }
 

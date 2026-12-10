@@ -6,163 +6,130 @@ func extern fork() -> int32
 
 func extern waitpid(pid: int32, status: *int, options: int32) -> int32
 
-func listenLocal() -> TcpListener {
-  return match net.listen("127.0.0.1", 0) {
-    Ok(listener) => listener
-    Err(_) => {
-      exit(1)
-      return TcpListener(-1)
-    }
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
   }
 }
 
-func serve(server: TcpListener) {
+func serve(server: TcpListener) throws NetError {
   // Three connections: a line-based exchange, one that sends a large payload, then one that
   // echoes bytes back. Every wait is bounded, so the server ends even if the test process is
   // gone.
   server.setTimeout(10.0)
-  let first = server.accept()
-  if first is not null {
-    first.setTimeout(10.0)
-    let greeting = first.readLine() ?? "<none>"
-    let second = first.readLine() ?? "<none>"
-    first.write("got ${greeting} and ${second}\n")
-    first.close()
-  }
-  let bulk = server.accept()
-  if bulk is not null {
-    bulk.setTimeout(10.0)
-    bulk.write("x".repeat(200000))
-    bulk.close()
-  }
-  let echo = server.accept()
-  if echo is not null {
-    echo.setTimeout(10.0)
-    echo.writeBytes(echo.readAllBytes())
-    echo.close()
-  }
+  let lines = try server.accept()
+  try lines.setTimeout(10.0)
+  let greeting = (try lines.readLine()) ?? "<none>"
+  let second = (try lines.readLine()) ?? "<none>"
+  try lines.write("got ${greeting} and ${second}\n")
+  lines.close()
+  let large = try server.accept()
+  try large.setTimeout(10.0)
+  try large.write("x".repeat(200000))
+  large.close()
+  let echo = try server.accept()
+  try echo.setTimeout(10.0)
+  try echo.writeBytes(try echo.readAllBytes())
+  echo.close()
   server.close()
-  exit(0)
 }
 
-if not net.resolve("localhost").contains("127.0.0.1")
-  and not net.resolve("localhost").contains("::1") {
-  exit(2)
+let local = try net.resolve("localhost")
+check(local.contains("127.0.0.1") or local.contains("::1"), 2)
+let unresolved = try net.resolve("no-such-host.invalid") catch e: NetError {
+  check(e.message().startsWith("cannot resolve 'no-such-host.invalid'"), 3)
+  ["none"]
 }
-if net.resolve("no-such-host.invalid").len() != 0 {
-  exit(3)
-}
+check(unresolved.len() == 1 and unresolved[0] == "none", 3)
 
-let server = listenLocal()
+let server = try net.listen("127.0.0.1", 0)
 let port = server.port()
-if port <= 0 {
-  exit(4)
-}
+check(port > 0, 4)
 // No one connects: accept gives up after its timeout.
-let idle = listenLocal()
+let idle = try net.listen("127.0.0.1", 0)
 idle.setTimeout(0.05)
-if idle.accept() is not null or not idle.isOpen() {
+var timedOut = false
+try {
+  idle.accept()
   exit(5)
+} catch e: NetError {
+  timedOut = e.timedOut
 }
+check(timedOut and idle.isOpen(), 5)
 idle.close()
-if idle.accept() is not null or idle.isOpen() {
+var closedError = ""
+try {
+  idle.accept()
   exit(6)
+} catch e: NetError {
+  check(not e.timedOut, 6)
+  closedError = e.message()
 }
+check(closedError == "cannot accept: the listener is closed" and not idle.isOpen(), 6)
 let pid = fork()
 if pid == 0 as int32 {
-  serve(server)
+  // A failure ends the child with exit code 1, which the parent checks.
+  try serve(server)
+  exit(0)
 }
 server.close()
 
-func check(result: Result<TcpStream, NetError>, port: int) -> int {
-  let stream = match result {
-    Ok(s) => s
-    Err(_) => {
-      return 10
-    }
-  }
+func exchange(stream: TcpStream, port: int) throws NetError -> int {
   if not stream.peerAddress().endsWith(":${port}") {
     return 11
   }
   // Two lines in one write, with different endings: readLine splits them.
-  if not stream.write("hello\r\nworld\n") {
-    return 12
-  }
-  let reply = stream.readAll()
+  try stream.write("hello\r\nworld\n")
+  let reply = try stream.readAll()
   if reply != "got hello and world\n" {
     return 13
   }
   stream.close()
-  if stream.isOpen() or stream.write("late") {
+  if stream.isOpen() {
     return 14
   }
-  return 0
+  // Writing to a closed stream throws.
+  try stream.write("late") catch e: NetError {
+    return 0
+  }
+  return 15
 }
 
 var status: int = 0
-let code = check(net.connect("127.0.0.1", port, 5.0), port)
-if code != 0 {
-  exit(code)
-}
-let bulk = net.connect("localhost", port)
-match bulk {
-  Ok(stream) => {
-    let data = stream.readAll()
-    if data.len() != 200000 {
-      exit(20)
-    }
-    if stream.read(10) ?? "x" != "" {
-      exit(21)
-    }
-    stream.close()
-  }
-  Err(_) => exit(22)
-}
+let code = try exchange(try net.connect("127.0.0.1", port, 5.0), port)
+check(code == 0, code)
+let bulk = try net.connect("localhost", port)
+check((try bulk.readAll()).len() == 200000, 20)
+check(try bulk.read(10) == "", 21)
+bulk.close()
 // Binary data: zero bytes and bytes above 127 survive a round trip.
 let sentBytes: list<uint8> = [0, 255, 10, 0, 128, 13, 7]
-match net.connect("127.0.0.1", port) {
-  Ok(stream) => {
-    if not stream.writeBytes(sentBytes) {
-      exit(27)
-    }
-    stream.closeWrite()
-    let first = stream.readBytes(3) ?? []
-    if first.len() == 0 or first.len() > 3 or first[0] != 0 as uint8 {
-      exit(28)
-    }
-    var echoed = first
-    echoed.extend(stream.readAllBytes())
-    if echoed.len() != sentBytes.len() {
-      exit(29)
-    }
-    var i: int = 0
-    while i < sentBytes.len() {
-      if echoed[i] != sentBytes[i] {
-        exit(30)
-      }
-      i += 1
-    }
-    stream.close()
-  }
-  Err(_) => exit(31)
+let stream = try net.connect("127.0.0.1", port)
+try stream.writeBytes(sentBytes)
+stream.closeWrite()
+let first = try stream.readBytes(3)
+check(first.len() > 0 and first.len() <= 3 and first[0] == 0 as uint8, 28)
+var echoed = first
+echoed.extend(try stream.readAllBytes())
+check(echoed.len() == sentBytes.len(), 29)
+var i: int = 0
+while i < sentBytes.len() {
+  check(echoed[i] == sentBytes[i], 30)
+  i += 1
 }
+stream.close()
 waitpid(pid, &status, 0 as int32)
-if status != 0 {
-  exit(23)
-}
+check(status == 0, 23)
 
 // Nothing listens on port 1.
-match net.connect("127.0.0.1", 1) {
-  Ok(_) => exit(24)
-  Err(err) => {
-    if not err.str().contains("127.0.0.1:1") {
-      exit(25)
-    }
-  }
+var refused = false
+try {
+  net.connect("127.0.0.1", 1).close()
+} catch e: NetError {
+  check(e.message().startsWith("cannot connect to 127.0.0.1:1: "), 25)
+  check(not e.timedOut and "${e}" == e.message(), 25)
+  refused = true
 }
-match net.listen("256.0.0.1", 0) {
-  Ok(_) => exit(26)
-  Err(_) => {
-    var ignored = 0
-  }
-}
+check(refused, 24)
+let invalid = try? net.listen("256.0.0.1", 0)
+check(invalid is null, 26)

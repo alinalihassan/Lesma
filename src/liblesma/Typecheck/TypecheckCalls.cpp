@@ -220,6 +220,7 @@ auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& m
     auto envIt = specializedTraitExistentialEnv.find(base);
     if (envIt == specializedTraitExistentialEnv.end()) {
       Type* matched = selectBestFunctionTypeMatch(*overloads, lookupArgTypes(base));
+      lastTraitRequirementMatched = matched;
       return {matched != nullptr ? matched->getReturnType() : nullptr, nullptr, {}};
     }
     // `Boxed<int>`: the requirements are declared on `Boxed` (`get(self: *Boxed) -> T`); match
@@ -237,6 +238,7 @@ auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& m
       args.push_back(typeAsPtrIfClassForOverload(argType));
     }
     Type* matched = selectBestFunctionTypeMatchTail(requirements, args);
+    lastTraitRequirementMatched = matched;
     return {matched != nullptr ? matched->getReturnType() : nullptr, nullptr, {}};
   }
   if (!base->is(BaseType::TY_CLASS) && !base->is(BaseType::TY_ENUM)) {
@@ -263,6 +265,8 @@ auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& m
   Type* methodType = method->getType();
   std::unordered_map<std::string, Type*> inferredFromArgs;
   inferGenericBindingsFromArgs(methodType->getFields(), 0, methodArgTypes, inferredFromArgs, span);
+  rejectArgumentsAgainstReceiverTypeArguments(span, methodName, base, inferredFromArgs,
+                                              methodTypeEnv);
   mergeInferredGenericBindings(methodTypeEnv, inferredFromArgs, span);
   Type* retType = methodType->getReturnType();
   if (!methodTypeEnv.empty() && retType != nullptr) {
@@ -278,10 +282,32 @@ auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& m
   return {retType, method, std::move(methodTypeEnv)};
 }
 
+auto Typechecker::rejectArgumentsAgainstReceiverTypeArguments(
+    llvm::SMRange span, const std::string& methodName, Type* receiver,
+    const std::unordered_map<std::string, Type*>& fromArguments,
+    const std::unordered_map<std::string, Type*>& ofReceiver) -> void {
+  // The class's own type parameters are the receiver's (`list<A>`): an argument that would bind
+  // one of them to something else (`push(b)` with an unrelated `B`) does not fit.
+  for (const auto& [name, fromArgument] : fromArguments) {
+    auto bound = ofReceiver.find(name);
+    if (bound == ofReceiver.end() || bound->second == nullptr || fromArgument == nullptr ||
+        SymbolTable::typeContainsGeneric(bound->second) ||
+        SymbolTable::typeContainsGeneric(fromArgument) ||
+        isAssignableTo(fromArgument, bound->second)) {
+      continue;
+    }
+    throw TypeCheckError(span, "`{}` of {} takes a {} here, not a {}", methodName,
+                         callDiagnosticTypeName(receiver), callDiagnosticTypeName(bound->second),
+                         callDiagnosticTypeName(fromArgument));
+  }
+}
+
 auto Typechecker::resolveMethodReturnType(Type* baseType, const std::string& methodName,
                                           const std::vector<Type*>& argTypes, llvm::SMRange span)
     -> Type* {
-  return resolveMethodWithTraitEnv(baseType, methodName, argTypes, span).returnType;
+  ResolvedMethodCallInfo const resolved =
+      resolveMethodWithTraitEnv(baseType, methodName, argTypes, span);
+  return resolved.returnType;
 }
 
 auto Typechecker::isMutableListReceiver(const Expression* expr) -> bool {
@@ -370,6 +396,10 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
       return yield(types.primitive(BaseType::TY_VOID));
     }
     Type* awaited = resolveMethodReturnType(argTypes[0], "__result", {}, span);
+    if (task->getDisplayName().starts_with("ThrowingTask<")) {
+      // The task of an `async func ... throws`: awaiting it throws what the function did.
+      node->setRequirementCalled(functionTypeThrowing(errorSpecOfTask(task)));
+    }
     return yield(awaited != nullptr ? awaited : types.primitive(BaseType::TY_VOID));
   }
 
@@ -1706,8 +1736,11 @@ auto Typechecker::functionWithSignatureErrorsNamed(const std::vector<Value*>& ca
 }
 
 auto Typechecker::visit(const FuncCall* node) -> ExprResult {
-  return checkCallGatheringVariadicArguments(
+  node->setRequirementCalled(nullptr);
+  ExprResult result = checkCallGatheringVariadicArguments(
       node, [this, node] { return visitFuncCallResolvingCallee(node); });
+  noteCallMayThrow(node);
+  return finishFailableConstruction(node, result);
 }
 
 auto Typechecker::checkCallGatheringVariadicArguments(const FuncCall* call,
@@ -2170,6 +2203,12 @@ auto Typechecker::typecheckDotOpMethodCall(const DotOp* node, FuncCall* fc, Type
                          "or declare the method `static`",
                          name);
   }
+  if (!staticCall && !typeNameReceiver && !methodTypeEnv.empty()) {
+    std::unordered_map<std::string, Type*> fromArguments;
+    inferGenericBindingsFromArgs(method->getType()->getFields(), 0, methodArgTypes, fromArguments,
+                                 span);
+    rejectArgumentsAgainstReceiverTypeArguments(span, name, base, fromArguments, methodTypeEnv);
+  }
   fc->setResolvedSymbol(method);
   enforcePrivateMemberReadable(span, method);
   markValueRead(method);
@@ -2284,7 +2323,7 @@ auto Typechecker::isAwaitableType(Type* type) -> bool {
     return false;
   }
   std::string const name = type->getDisplayName();
-  if (!name.starts_with("Task<")) {
+  if (!name.starts_with("Task<") && !name.starts_with("ThrowingTask<")) {
     return false;
   }
   std::string const& declaredIn = type->getDeclarationFilePath();
@@ -2293,7 +2332,11 @@ auto Typechecker::isAwaitableType(Type* type) -> bool {
 
 auto Typechecker::visit(const DotOp* node) -> ExprResult {
   if (const auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
-    return checkCallGatheringVariadicArguments(call, [this, node] { return visitDotOp(node); });
+    call->setRequirementCalled(nullptr);
+    auto result =
+        checkCallGatheringVariadicArguments(call, [this, node] { return visitDotOp(node); });
+    noteCallMayThrow(call);
+    return finishFailableConstruction(call, result);
   }
   return visitDotOp(node);
 }
@@ -2330,6 +2373,9 @@ auto Typechecker::visitDotOp(const DotOp* node) -> ExprResult {
     throw TypeCheckError(node->getSpan(), "Dot operator on unknown type");
   }
   auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
+  if (fc != nullptr) {
+    fc->setReceiverType(pointeeOrSelf(base));
+  }
   if (fc != nullptr && fc->isFromAsyncSyntax() && !isAwaitableType(pointeeOrSelf(base)) &&
       awaitsOperationAtTopLevel(node)) {
     // `await ch.recv()` at the top level: the operation itself, which waits.
@@ -2353,12 +2399,14 @@ auto Typechecker::visitDotOp(const DotOp* node) -> ExprResult {
     }
     std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
     registerTraitOfType(base);
+    lastTraitRequirementMatched = nullptr;
     Type* retType = resolveMethodReturnType(base, fc->getName(), argTypes, node->getSpan());
     if (retType == nullptr) {
       throw TypeCheckError(node->getSpan(), "Method '{}' not found on trait '{}'", fc->getName(),
                            base->getDisplayName());
     }
     fc->setResolvedSymbol(nullptr);
+    fc->setRequirementCalled(lastTraitRequirementMatched);
     return narrowed(ExprResult::of(retType));
   }
   if (fc != nullptr) {
@@ -2404,6 +2452,7 @@ auto Typechecker::visitDotOp(const DotOp* node) -> ExprResult {
                                 ? selectBestFunctionTypeMatch(*overloads, argTypes)
                                 : selectBestFunctionTypeMatchTail(*overloads, argTypes)) {
           fc->setResolvedSymbol(nullptr);
+          fc->setRequirementCalled(matched);
           return narrowed(ExprResult::of(matched->getReturnType()));
         }
       }

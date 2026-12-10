@@ -1,0 +1,14 @@
+class A impl Error {
+  func message() -> str {
+    return "a"
+  }
+}
+
+func run(f: func() -> int) -> int {
+  return f()
+}
+
+// `run` does not look for an error after calling `f`.
+print(run(func() -> int {
+      throw A()
+    }))

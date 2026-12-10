@@ -98,22 +98,18 @@ export trait Display {
   func str() -> str
 }
 
-export enum Result<T, E> {
-  Ok(T)
-  Err(E)
+// What a function that `throws` hands its caller instead of a result: an object of any class
+// that implements this trait. `message()` is what the program prints when nothing handles it.
+export trait Error {
+  func message() -> str
+}
 
-  func unwrap() -> T? {
-    return match self {
-      Ok(value) => value
-      Err(_) => null
-    }
-  }
-  func unwrapOr(defaultValue: T) -> T {
-    return match self {
-      Ok(value) => value
-      Err(_) => defaultValue
-    }
-  }
+// Where an error that nothing handled ends (`try!`, a `try` at the top level): its message and
+// the places it passed on stderr, exit code 1.
+export func __uncaughtError(error: Error) {
+  dprintf(2, "Error: %s\n", error.message().cstr())
+  __error_trace_print()
+  exit(1)
 }
 
 // Stops the program with a message on stderr: what indexing past the end of a list also does.
@@ -328,45 +324,48 @@ export class list<T> impl Iterable<T> {
   func operator !=(rhs: list<T>) -> bool {
     return not (self == rhs)
   }
-  func map<U>(f: func(T) -> U) -> list<U> {
+  // The functions below that take a function throw what it throws (`E`), and nothing when it
+  // cannot throw. A result list's length is set on every way out (`defer`), so one built
+  // half-way when the function throws is released with what it holds.
+  func map<U, E>(f: func(T) throws E -> U) throws E -> list<U> {
     var out: list<U> = []
     var i: int = 0
     let n = self.len()
     if n > 0 {
       __buffer_reserve(out.storage, n)
+      defer __buffer_set_len(out.storage, i)
       while i < n {
-        __buffer_init_unchecked(out.storage, i, f(__buffer_get_unchecked(self.storage, i)))
+        __buffer_init_unchecked(out.storage, i, try f(__buffer_get_unchecked(self.storage, i)))
         i += 1
       }
-      __buffer_set_len(out.storage, n)
     }
     return out
   }
-  func filter(pred: func(T) -> bool) -> list<T> {
+  func filter<E>(pred: func(T) throws E -> bool) throws E -> list<T> {
     var out: list<T> = []
     var i: int = 0
     let n = self.len()
     if n > 0 {
       __buffer_reserve(out.storage, n)
       var outLen: int = 0
+      defer __buffer_set_len(out.storage, outLen)
       while i < n {
         let v = __buffer_get_unchecked(self.storage, i)
-        if pred(v) {
+        if try pred(v) {
           __buffer_init_unchecked(out.storage, outLen, v)
           outLen += 1
         }
         i += 1
       }
-      __buffer_set_len(out.storage, outLen)
     }
     return out
   }
-  func reduce<U>(f: func(U, T) -> U, init: U) -> U {
+  func reduce<U, E>(f: func(U, T) throws E -> U, init: U) throws E -> U {
     var acc: U = init
     var i: int = 0
     let n = self.len()
     while i < n {
-      acc = f(acc, __buffer_get_unchecked(self.storage, i))
+      acc = try f(acc, __buffer_get_unchecked(self.storage, i))
       i += 1
     }
     return acc
@@ -514,22 +513,22 @@ export class list<T> impl Iterable<T> {
     }
     return total
   }
-  func some(pred: func(T) -> bool) -> bool {
+  func some<E>(pred: func(T) throws E -> bool) throws E -> bool {
     var i: int = 0
     let n = self.len()
     while i < n {
-      if pred(__buffer_get(self.storage, i)) {
+      if try pred(__buffer_get(self.storage, i)) {
         return true
       }
       i += 1
     }
     return false
   }
-  func every(pred: func(T) -> bool) -> bool {
+  func every<E>(pred: func(T) throws E -> bool) throws E -> bool {
     var i: int = 0
     let n = self.len()
     while i < n {
-      if not pred(__buffer_get(self.storage, i)) {
+      if not (try pred(__buffer_get(self.storage, i))) {
         return false
       }
       i += 1
@@ -537,23 +536,23 @@ export class list<T> impl Iterable<T> {
     return true
   }
   // First element matching pred, or null.
-  func find(pred: func(T) -> bool) -> T? {
+  func find<E>(pred: func(T) throws E -> bool) throws E -> T? {
     var i: int = 0
     let n = self.len()
     while i < n {
       let v = __buffer_get(self.storage, i)
-      if pred(v) {
+      if try pred(v) {
         return v
       }
       i += 1
     }
     return null
   }
-  func forEach(f: func(T)) {
+  func forEach<E>(f: func(T) throws E) throws E {
     var i: int = 0
     let n = self.len()
     while i < n {
-      f(__buffer_get(self.storage, i))
+      try f(__buffer_get(self.storage, i))
       i += 1
     }
   }

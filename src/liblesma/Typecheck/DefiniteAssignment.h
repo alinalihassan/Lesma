@@ -67,6 +67,8 @@ private:
   std::vector<const VarDecl*> fieldsLeftUnassigned;
   /// Whether a `return` here leaves the constructor (not a lambda written in it).
   bool inConstructorBody = false;
+  /** The constructor being walked is a `func new?`: `return null` gives no object. */
+  bool inFailableConstructor = false;
   Flow flow;
   std::vector<Error> errors;
 
@@ -96,6 +98,7 @@ private:
   auto expressions(NodeList<Expression> nodes) -> void;
   auto call(const FuncCall* node) -> void;
   auto matchExpression(const MatchExpr* node) -> void;
+  auto tryExpression(const TryExpr* node) -> void;
   /** A function, method or lambda body, with its parameters declared. */
   auto function(const FuncDecl* node) -> void;
   /** `new` of \p owner: as function(), and every field must have its value when it returns. */

@@ -12,11 +12,7 @@ func check(cond: bool, code: int) {
 }
 
 func compiled(pattern: str, flags: str = "") -> Regex {
-  let re = regex.compile(pattern, flags).unwrap()
-  if re is not null {
-    return re
-  }
-  exit(100)
+  return try! regex.compile(pattern, flags)
 }
 
 func startOf(m: Match?) -> int {
@@ -93,7 +89,7 @@ check(first is not null and first.start() == 12, 3)
 let all = words.findAll(animals)
 check(all.len() == 4 and all[0].start() == 2 and all[3].text() == "cat", 4)
 check(startOf(words.search(animals)) == 2, 5)
-check(regex.findAll("cat|dog", animals).len() == 4, 6)
+check((try regex.findAll("cat|dog", animals)).len() == 4, 6)
 
 // Short literals at different distances from the start, the last one in the final bytes.
 let mixed = "x".repeat(40) + "aND" + "y".repeat(33) + "caN" + "z".repeat(17) + "HaS" + "WaS"

@@ -50,6 +50,7 @@ enum class ASTKind : std::uint8_t {
   Continue,
   Return,
   Defer,
+  Throw,
   UnimplementedStatement,
   Class,
   LastStatement = Class,
@@ -68,6 +69,7 @@ enum class ASTKind : std::uint8_t {
   CastOp,
   MatchExpr,
   BlockExpr,
+  TryExpr,
   UnaryOp,
   ListLiteral,
   DictLiteral,
@@ -153,9 +155,14 @@ private:
   mutable bool operatorNegated = false;
   mutable Type* constantIntegerType = nullptr;
   mutable unsigned long long constantIntegerBits = 0;
+  /** `a + b`, `-a`, `a[i]` through an operator of a class that `throws` (set by the
+   *  typechecker): codegen looks for an error when the operator returns. */
+  mutable bool throwingOperator = false;
 
 public:
   explicit Expression(llvm::SMRange loc) : AST(loc) {}
+  [[nodiscard]] auto usesThrowingOperator() const -> bool { return throwingOperator; }
+  auto setUsesThrowingOperator(bool value) const -> void { throwingOperator = value; }
 
   [[nodiscard]] auto getLspFlowSensitiveType() const -> Type* { return lspFlowSensitiveType; }
   auto setLspFlowSensitiveType(Type* t) const -> void { lspFlowSensitiveType = t; }
@@ -397,6 +404,8 @@ public:
 
   [[nodiscard]] auto getChildren() const -> NodeList<Statement> { return children; }
   auto addChild(std::unique_ptr<Statement> ast) -> void { children.push_back(std::move(ast)); }
+  /** Hands over the statements, for a parser that wraps them (Parser::lowerAsyncBody). */
+  auto takeChildren() -> std::vector<std::unique_ptr<Statement>> { return std::move(children); }
   auto insertChild(size_t at, std::unique_ptr<Statement> ast) -> void {
     children.insert(children.begin() + static_cast<std::ptrdiff_t>(at), std::move(ast));
   }
@@ -416,6 +425,9 @@ class TypeExpr : public Node<TypeExpr, Expression, ASTKind::TypeExpr> {
   std::unique_ptr<TypeExpr> ret;
   /** `A...` as the last parameter of a function type or a lambda: the pack's types, spread. */
   bool spread = false;
+  /** A function type written with `throws`; `throwsType` is null for a bare one (any `Error`). */
+  bool throwing = false;
+  std::unique_ptr<TypeExpr> throwsType;
 
 public:
   TypeExpr(llvm::SMRange loc, std::string name, TokenType type)
@@ -451,6 +463,10 @@ public:
   [[nodiscard]] auto clone() const -> std::unique_ptr<TypeExpr> {
     auto copy = std::make_unique<TypeExpr>(getSpan(), name, type);
     copy->spread = spread;
+    copy->throwing = throwing;
+    if (throwsType != nullptr) {
+      copy->throwsType = throwsType->clone();
+    }
     if (elementType != nullptr) {
       copy->elementType = elementType->clone();
     }
@@ -466,6 +482,12 @@ public:
     return copy;
   }
   [[nodiscard]] auto getName() const -> std::string { return name; }
+  auto markThrowing(std::unique_ptr<TypeExpr> errors) -> void {
+    throwing = true;
+    throwsType = std::move(errors);
+  }
+  [[nodiscard]] auto isThrowing() const -> bool { return throwing; }
+  [[nodiscard]] auto getThrowsType() const -> TypeExpr* { return throwsType.get(); }
   /** Hands over the type arguments (`int` of `Pair<int>`), for a parser that rebuilds the type. */
   auto takeTypeArgs() -> std::vector<std::unique_ptr<TypeExpr>> { return std::move(typeArgs); }
   /** Hands over the parameters (a tuple type's elements), for a parser that splits the type. */
@@ -858,6 +880,15 @@ public:
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
 };
 
+/** `throws`, `throws E` or `throws A | B` after a parameter list. */
+struct ThrowsClause {
+  bool present = false;
+  llvm::SMRange span{};
+  /** The error types as written. Null for a bare `throws`: whatever the body lets out (a
+   *  function with a body the compiler reads), else any `Error`. */
+  std::unique_ptr<TypeExpr> type;
+};
+
 class FuncDecl : public Node<FuncDecl, Statement, ASTKind::FuncDecl>, public Decorated {
   std::string name;
   llvm::SMRange nameSpan;
@@ -884,6 +915,14 @@ class FuncDecl : public Node<FuncDecl, Statement, ASTKind::FuncDecl>, public Dec
   bool coroutine = false;
   /** Class body: no implicit `self` (`static func`). */
   bool isStatic = false;
+  /** `func new?(...)`: a constructor that may give no object (`return null`); `C(...)` is a
+   *  `C?`. */
+  bool failable = false;
+  ThrowsClause throwsClause;
+  /** `E` of `func f<T, E>(g: func(T) throws E) throws E`: type parameters that only stand for
+   *  what a function argument throws. The parser takes them out of the generic parameters: they
+   *  are not type arguments of a call, a specialization or a mangled name. */
+  std::vector<std::string> errorParams;
   /** Set by typechecker: the symbol for this overload (used by LSP for hover/definition). */
   mutable Value* resolvedSymbol = nullptr;
   mutable SymbolTable* genericScope = nullptr;
@@ -922,6 +961,16 @@ public:
     return genericParams;
   }
   [[nodiscard]] auto getReturnType() const -> TypeExpr* { return returnType.get(); }
+  auto setThrows(ThrowsClause clause) -> void { throwsClause = std::move(clause); }
+  auto setErrorParams(std::vector<std::string> names) -> void { errorParams = std::move(names); }
+  [[nodiscard]] auto getErrorParams() const -> const std::vector<std::string>& {
+    return errorParams;
+  }
+  /** Declared `throws`. */
+  [[nodiscard]] auto canThrow() const -> bool { return throwsClause.present; }
+  /** The error types written after `throws`; null for a bare `throws` (and without one). */
+  [[nodiscard]] auto getThrowsType() const -> TypeExpr* { return throwsClause.type.get(); }
+  [[nodiscard]] auto getThrowsSpan() const -> llvm::SMRange { return throwsClause.span; }
   [[nodiscard]] auto getParameters() const -> NodeList<Parameter> { return parameters; }
   /** The body; null for a declaration without one, and for a body the parser skipped. */
   [[nodiscard]] auto getBody() const -> Compound* { return body.get(); }
@@ -935,6 +984,8 @@ public:
   [[nodiscard]] auto isWrittenByDerive() const -> bool { return writtenByDerive; }
   auto markWrittenByDerive() -> void { writtenByDerive = true; }
   auto markAsync() -> void { asyncFunc = true; }
+  [[nodiscard]] auto isFailable() const -> bool { return failable; }
+  auto markFailable() -> void { failable = true; }
   [[nodiscard]] auto isCoroutine() const -> bool { return coroutine; }
   auto markCoroutine() -> void { coroutine = true; }
   [[nodiscard]] auto getVarArgs() const -> bool { return varargs; }
@@ -1119,6 +1170,16 @@ class FuncCall : public Node<FuncCall, Expression, ASTKind::FuncCall> {
   /** `value.str()` in an instantiation whose type argument is `Display` without declaring a
    *  `str` (a tuple, a union, an enum without one): the text interpolation writes. */
   mutable bool writesStructuralText = false;
+  /** The function called can throw (set by the typechecker): codegen checks for an error when
+   *  the call returns. */
+  mutable bool throwing = false;
+  /** `C(...)` whose constructor can throw: codegen frees the object it allocated when it does. */
+  mutable bool throwingConstruction = false;
+  /** A method call through a trait (a trait value, a `T: Trait`): the requirement it reaches,
+   *  which says whether the call can throw (set by the typechecker, else null). */
+  mutable Type* requirementCalled = nullptr;
+  /** `receiver.name(...)`: the receiver's type (set by the typechecker for method calls). */
+  mutable Type* receiverType = nullptr;
 
 public:
   FuncCall(llvm::SMRange loc, std::string name,
@@ -1126,6 +1187,14 @@ public:
            std::vector<std::unique_ptr<Expression>> arguments)
       : Node(loc), name(std::move(name)), explicitTypeArgs(std::move(explicitTypeArgs)),
         arguments(std::move(arguments)) {}
+  [[nodiscard]] auto getReceiverType() const -> Type* { return receiverType; }
+  auto setReceiverType(Type* type) const -> void { receiverType = type; }
+  [[nodiscard]] auto getRequirementCalled() const -> Type* { return requirementCalled; }
+  auto setRequirementCalled(Type* requirement) const -> void { requirementCalled = requirement; }
+  [[nodiscard]] auto buildsObjectThatMayThrow() const -> bool { return throwingConstruction; }
+  auto setBuildsObjectThatMayThrow(bool value) const -> void { throwingConstruction = value; }
+  [[nodiscard]] auto canThrow() const -> bool { return throwing; }
+  auto setCanThrow(bool value) const -> void { throwing = value; }
   [[nodiscard]] auto isFromAsyncSyntax() const -> bool { return fromAsyncSyntax; }
   auto markFromAsyncSyntax() -> void { fromAsyncSyntax = true; }
   [[nodiscard]] auto isAwaitedOperation() const -> bool { return awaitsOperation; }
@@ -1430,6 +1499,92 @@ public:
   auto setResolvedType(Type* type) const -> void { resolvedType = type; }
 };
 
+/** What a `try` does with an error of the code it covers. */
+enum class TryMode : std::uint8_t {
+  /** `try e`: the error leaves the enclosing function (or reaches an enclosing handler). */
+  PROPAGATE,
+  /** `try? e`: the value, or `null` for an error. */
+  OPTIONAL,
+  /** `try! e`: an error stops the program with its message. */
+  FORCE,
+  /** `try e catch ...`: an error runs the clause for its type. */
+  CATCH,
+};
+
+/** `catch name: Type { ... }`, `catch name: A | B { ... }`; without a type, the clause takes
+ *  every error (as an `Error`). */
+struct CatchClause {
+  llvm::SMRange span;
+  std::string name;
+  llvm::SMRange nameSpan;
+  std::unique_ptr<TypeExpr> type;
+  std::unique_ptr<Expression> body;
+  /** The typechecker's scope of the clause (its binding and locals), as MatchArm::bodyScope. */
+  mutable SymbolTable* bodyScope = nullptr;
+  /** The typechecker's symbol of `name` (null without a name). */
+  mutable Value* binding = nullptr;
+  /** The classes the clause takes (`catch e: A | B`); none for a clause that takes every error. */
+  mutable std::vector<Type*> errorTypes;
+  /** The type of `name` in the body: `*A`, the union `A | B`, or `Error`. */
+  mutable Type* bindingType = nullptr;
+  /** Whether the clause can finish with a value (it does not always leave). */
+  mutable bool fallsThrough = true;
+  /** The clause the parser writes for `try!` and for a `try` at the top level: it reports the
+   *  error and stops the program. */
+  bool endsProgram = false;
+};
+
+/** `try e`, `try? e`, `try! e`, `try e catch ...`, and `try { ... } catch ...` (whose operand is
+ *  a BlockExpr): every call that can throw is inside one. */
+class TryExpr : public Node<TryExpr, Expression, ASTKind::TryExpr> {
+  TryMode mode;
+  std::unique_ptr<Expression> operand;
+  std::vector<CatchClause> clauses;
+  mutable Type* resolvedType = nullptr;
+  /** The prelude's `Error` trait as a type (set by the typechecker). */
+  mutable Type* errorTrait = nullptr;
+  /** The `try { body } catch` the parser puts around the body of an `async func ... throws`: it
+   *  receives the body's errors (for the task), but the calls in the body still need their own
+   *  `try`. */
+  bool receivesOnly = false;
+  /** With `receivesOnly`: the errors the async function is declared to throw (null for a bare
+   *  `throws`), which its body is checked against. */
+  std::unique_ptr<TypeExpr> declaredErrors;
+  /** The expression is a statement: nothing takes its value (set by the typechecker). */
+  mutable bool valueDiscarded = false;
+  /** `try a[i] = v`, `try total += x`: the operand is a block holding that one assignment. */
+  bool assignment = false;
+
+public:
+  TryExpr(llvm::SMRange loc, TryMode mode, std::unique_ptr<Expression> operand,
+          std::vector<CatchClause> clauses)
+      : Node(loc), mode(mode), operand(std::move(operand)), clauses(std::move(clauses)) {}
+
+  [[nodiscard]] auto getMode() const -> TryMode { return mode; }
+  [[nodiscard]] auto onlyReceivesErrors() const -> bool { return receivesOnly; }
+  auto markOnlyReceivesErrors(std::unique_ptr<TypeExpr> declared) -> void {
+    receivesOnly = true;
+    declaredErrors = std::move(declared);
+  }
+  [[nodiscard]] auto getDeclaredErrors() const -> TypeExpr* { return declaredErrors.get(); }
+  [[nodiscard]] auto coversAssignment() const -> bool { return assignment; }
+  auto markCoversAssignment() -> void { assignment = true; }
+  [[nodiscard]] auto isValueDiscarded() const -> bool { return valueDiscarded; }
+  auto setValueDiscarded(bool value) const -> void { valueDiscarded = value; }
+  /** Undoes the parser's lowering of a top-level `try` (see Parser::parseTry) once an enclosing
+   *  `try?`, `try!` or `catch` turns out to handle its errors. */
+  auto passErrorOn() -> void {
+    clauses.clear();
+    mode = TryMode::PROPAGATE;
+  }
+  [[nodiscard]] auto getOperand() const -> Expression* { return operand.get(); }
+  [[nodiscard]] auto getClauses() const -> const std::vector<CatchClause>& { return clauses; }
+  [[nodiscard]] auto getResolvedType() const -> Type* { return resolvedType; }
+  auto setResolvedType(Type* type) const -> void { resolvedType = type; }
+  [[nodiscard]] auto getErrorTrait() const -> Type* { return errorTrait; }
+  auto setErrorTrait(Type* type) const -> void { errorTrait = type; }
+};
+
 class UnaryOp : public Node<UnaryOp, Expression, ASTKind::UnaryOp> {
   TokenType op;
   std::unique_ptr<Expression> expr;
@@ -1576,6 +1731,21 @@ public:
   Defer(llvm::SMRange loc, std::unique_ptr<Statement> stmt) : Node(loc), stmt(std::move(stmt)) {}
 
   [[nodiscard]] auto getStatement() const -> Statement* { return stmt.get(); }
+};
+
+/** `throw error`: leaves the function with an error, which its caller's `try` receives. */
+class Throw : public Node<Throw, Statement, ASTKind::Throw> {
+  std::unique_ptr<Expression> value;
+  /** The prelude's `Error` trait as a type (set by the typechecker): what the error travels as. */
+  mutable Type* errorTrait = nullptr;
+
+public:
+  Throw(llvm::SMRange loc, std::unique_ptr<Expression> value)
+      : Node(loc), value(std::move(value)) {}
+
+  [[nodiscard]] auto getValue() const -> Expression* { return value.get(); }
+  [[nodiscard]] auto getErrorTrait() const -> Type* { return errorTrait; }
+  auto setErrorTrait(Type* type) const -> void { errorTrait = type; }
 };
 
 class UnimplementedStatement

@@ -1,0 +1,141 @@
+// Objects alive when an error leaves a function, a loop or an expression are released: the
+// function's locals, the error and what it holds, and values an expression made before the
+// call that threw.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class Counted {
+  static var live: int = 0
+  let tag: str
+
+  func new(tag: str) {
+    self.tag = tag
+    Counted.live += 1
+  }
+
+  func deinit() {
+    Counted.live -= 1
+  }
+}
+
+class Failure impl Error {
+  let why: str
+  let payload: Counted
+
+  func new(why: str) {
+    self.why = why
+    self.payload = Counted("payload")
+  }
+
+  func message() -> str {
+    return self.why
+  }
+}
+
+class Fatal : Failure {
+  func new() {
+    super.new("fatal")
+  }
+}
+
+class Reader {
+  var pos: int = 0
+
+  func next(limit: int) throws Failure -> int {
+    self.pos += 1
+    if self.pos > limit {
+      throw Failure("past ${limit}")
+    }
+    return self.pos
+  }
+
+  static func make(ok: bool) throws -> Reader {
+    if not ok {
+      throw Fatal()
+    }
+    return Reader()
+  }
+}
+
+func useLocals(fail: bool) throws -> str {
+  let a = Counted("a")
+  let b = [Counted("b1"), Counted("b2")]
+  if fail {
+    throw Failure("locals")
+  }
+  return a.tag + b[0].tag
+}
+
+var deferred: int = 0
+
+func loops() throws -> int {
+  var total = 0
+  let reader = Reader()
+  for i in range(10) {
+    let item = Counted("loop ${i}")
+    defer deferred += 1
+    total += try reader.next(3) + item.tag.len() * 0
+  }
+  return total
+}
+
+func main() {
+  check((try? useLocals(false)) == "ab1", 1)
+  check((try? useLocals(true)) is null, 2)
+  check(Counted.live == 0, 3)
+
+  check((try? loops()) is null, 4)
+  check(deferred == 4, 5)
+  check(Counted.live == 0, 6)
+
+  // An object of a subclass is caught as its base class, and as itself.
+  let first = try Reader.make(false) catch e: Fatal {
+    check(e.message() == "fatal", 7)
+    Reader()
+  } catch e {
+    exit(8)
+    Reader()
+  }
+  let second = try Reader.make(false) catch e: Failure {
+    check(e.why == "fatal", 9)
+    Reader()
+  }
+  check(first.pos + second.pos == 0, 10)
+  check(Counted.live == 0, 11)
+
+  // A value made before the call that throws, in the same expression.
+  let joined = try? Counted("temp").tag + (try useLocals(true))
+  check(joined is null, 12)
+  check(Counted.live == 0, 13)
+
+  // Leaving a clause with `continue`, `break` or `return` releases the error too.
+  var seen = 0
+  var i = 0
+  while i < 5 {
+    i += 1
+    let value = try useLocals(i % 2 == 0) catch e {
+      continue
+    }
+    seen += value.len()
+  }
+  check(seen == 9, 14)
+  check(Counted.live == 0, 15)
+
+  // The caught error can be kept.
+  var kept: list<Failure> = []
+  for round in range(3) {
+    try {
+      throw Failure("round ${round}")
+    } catch e: Failure {
+      kept.push(e)
+    }
+  }
+  check(kept.len() == 3 and kept[2].why == "round 2", 16)
+  check(Counted.live == 3, 17)
+}
+
+main()
+check(Counted.live == 0, 18)

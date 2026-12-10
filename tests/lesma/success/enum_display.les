@@ -41,8 +41,13 @@ let tree = Tree.Node([Tree.Leaf(1), Tree.Node([])])
 if "${tree}" != "Node([Leaf(1), Node([])])" {
   exit(4)
 }
-let ok: Result<int, str> = Result<int, str>.Ok(3)
-let err: Result<int, str> = Result<int, str>.Err("no")
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+}
+
+let ok: Outcome<int, str> = Outcome<int, str>.Ok(3)
+let err: Outcome<int, str> = Outcome<int, str>.Err("no")
 if "${ok} ${err}" != "Ok(3) Err(\"no\")" {
   exit(5)
 }

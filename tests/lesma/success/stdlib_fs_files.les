@@ -1,90 +1,102 @@
 import fs
+from fs import IoError
 import os
 
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+// Whether action throws (`try?` gives nothing to test for a function without a result).
+func fails(action: func() throws) -> bool {
+  try action() catch e {
+    return true
+  }
+  return false
+}
+
 let root = fs.join(os.tempDir(), "lesma-fs-test-${os.pid()}")
-fs.removeAll(root)
-if not fs.mkdirs(fs.join(root, "a", "b")) {
-  exit(1)
-}
-if not fs.isDir(root) or fs.isFile(root) or not fs.exists(root) {
-  exit(2)
-}
+// Nothing there yet: removeAll has nothing to do.
+try fs.removeAll(root)
+try fs.mkdirs(fs.join(root, "a", "b"))
+check(fs.isDir(root) and not fs.isFile(root) and fs.exists(root), 2)
+// mkdirs of a directory that exists has nothing to do.
+try fs.mkdirs(root)
 let notes = fs.join(root, "notes.txt")
-if not fs.writeText(notes, "one\ntwo\n") or not fs.appendText(notes, "three") {
-  exit(3)
-}
-if fs.readText(notes) ?? "" != "one\ntwo\nthree" {
-  exit(4)
-}
-let lines = fs.readLines(notes)
-if lines is null or lines.len() != 3 or lines[2] != "three" {
-  exit(5)
-}
-if fs.size(notes) ?? -1 != 13 or not fs.isFile(notes) {
-  exit(6)
-}
+try fs.writeText(notes, "one\ntwo\n")
+try fs.appendText(notes, "three")
+check(try fs.readText(notes) == "one\ntwo\nthree", 4)
+let lines = try fs.readLines(notes)
+check(lines.len() == 3 and lines[2] == "three", 5)
+check(try fs.size(notes) == 13 and fs.isFile(notes), 6)
 let copied = fs.join(root, "a", "copy.txt")
-if not fs.copy(notes, copied) or fs.readText(copied) ?? "" != "one\ntwo\nthree" {
-  exit(7)
-}
+try fs.copy(notes, copied)
+check(try fs.readText(copied) == "one\ntwo\nthree", 7)
 let moved = fs.join(root, "a", "b", "moved.txt")
-if not fs.move(copied, moved) or fs.exists(copied) or not fs.exists(moved) {
-  exit(8)
+try fs.move(copied, moved)
+check(not fs.exists(copied) and fs.exists(moved), 8)
+try fs.writeLines(fs.join(root, "z.txt"), ["x", "y"])
+check(try fs.readText(fs.join(root, "z.txt")) == "x\ny\n", 9)
+let names = try fs.listDir(root)
+check(names.len() == 3 and names[0] == "a" and names[1] == "notes.txt" and names[2] == "z.txt", 10)
+let all = try fs.walk(root)
+check(all.len() == 3 and all.contains(moved), 11)
+
+// Failures throw an IoError that names the path, the operation and the reason.
+let missing = fs.join(root, "missing.txt")
+let text = try fs.readText(missing) catch e: IoError {
+  check(e.path == missing and e.operation == "read" and e.code != 0, 12)
+  check(e.message() == "cannot read ${missing}: No such file or directory", 13)
+  check("${e}" == e.message(), 14)
+  "fallback"
 }
-fs.writeLines(fs.join(root, "z.txt"), ["x", "y"])
-if fs.readText(fs.join(root, "z.txt")) ?? "" != "x\ny\n" {
-  exit(9)
+check(text == "fallback", 15)
+check((try? fs.readText(root)) is null, 16)
+check((try? fs.readLines(missing)) is null, 17)
+check((try? fs.listDir(notes)) is null, 18)
+check((try? fs.size(root)) is null and (try? fs.size(missing)) is null, 19)
+var created = true
+try fs.mkdir(root) catch e: IoError {
+  check(e.operation == "create" and e.path == root, 20)
+  created = false
 }
-let names = fs.listDir(root)
-if names is null
-  or names.len() != 3
-  or names[0] != "a"
-  or names[1] != "notes.txt"
-  or names[2] != "z.txt" {
-  exit(10)
+check(not created, 21)
+// Not empty.
+check(fails(func() => try fs.remove(fs.join(root, "a"))), 22)
+check(fails(func() => try fs.copy(missing, notes)), 23)
+check(fails(func() => try fs.move(missing, notes)), 24)
+// The parent directory is missing.
+var reason = ""
+try {
+  fs.writeText(fs.join(missing, "x.txt"), "x")
+} catch e: IoError {
+  reason = e.reason
 }
-let all = fs.walk(root)
-if all.len() != 3 or not all.contains(moved) {
-  exit(11)
-}
-if fs.listDir(notes) is not null or fs.readText(fs.join(root, "missing")) is not null {
-  exit(12)
-}
-if fs.size(root) is not null or fs.mkdir(root) {
-  exit(13)
-}
-if fs.remove(fs.join(root, "a")) {
-  // not empty
-  exit(14)
-}
-if not fs.removeAll(root) or fs.exists(root) {
-  exit(15)
-}
-if fs.remove(root) {
-  exit(16)
-}
+check(reason != "", 25)
+check((try? fs.walk(missing)) is null, 26)
+try fs.removeAll(root)
+check(not fs.exists(root), 27)
+check(fails(func() => try fs.remove(root)), 28)
 
 // Binary files: zero bytes and bytes above 127 survive a round trip.
 let blob = fs.join(os.tempDir(), "lesma_fs_bytes_${os.pid()}.bin")
 let written: list<uint8> = [0, 255, 10, 0, 128, 7, 1]
-if not fs.writeBytes(blob, written) or fs.size(blob) ?? -1 != 7 {
-  exit(17)
-}
-let back = fs.readBytes(blob)
-if back is null {
-  exit(18)
-}
-if back.len() != written.len() {
-  exit(19)
-}
+try fs.writeBytes(blob, written)
+check(try fs.size(blob) == 7, 30)
+let back = try fs.readBytes(blob)
+check(back.len() == written.len(), 31)
 var k: int = 0
 while k < written.len() {
-  if back[k] != written[k] {
-    exit(20)
-  }
+  check(back[k] == written[k], 32)
   k += 1
 }
-fs.remove(blob)
-if fs.readBytes(blob) is not null {
-  exit(21)
-}
+try fs.remove(blob)
+check((try? fs.readBytes(blob)) is null, 33)
+
+// Text larger than one read keeps every byte.
+let big = fs.join(os.tempDir(), "lesma_fs_big_${os.pid()}.txt")
+let content = "0123456789abcdef".repeat(20000)
+try fs.writeText(big, content)
+check(try fs.readText(big) == content, 34)
+try fs.remove(big)

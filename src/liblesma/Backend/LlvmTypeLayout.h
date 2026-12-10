@@ -65,7 +65,9 @@ public:
   [[nodiscard]] auto getVariantPayloadType(const EnumVariant* variant) -> llvm::Type*;
   auto emitArcRetainPtr(llvm::Value* payloadPtr) -> void;
   auto emitArcReleasePtr(llvm::Value* payloadPtr) -> void;
-  [[nodiscard]] auto getOrCreateDestroyFn(Type* type) -> llvm::Function*;
+  /// With \p neverBuilt, for an object whose constructor threw: its fields go (those it never
+  /// assigned are still zero), and no `deinit` runs.
+  [[nodiscard]] auto getOrCreateDestroyFn(Type* type, bool neverBuilt = false) -> llvm::Function*;
   /// `__lesma_str_literal(bytes, length)`: a new `str` holding a copy of the bytes.
   /** The function a string literal calls: `(bytes, length)` to a new \p strClass. */
   [[nodiscard]] auto getOrCreateStrLiteralFn(Type* strClass) -> llvm::Function*;

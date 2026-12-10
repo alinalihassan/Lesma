@@ -1,6 +1,7 @@
 // What goes wrong, and where: text that is not JSON gives a line and column; a value that does
 // not fit a class gives the path to it.
 import json
+from json import JsonError
 
 @derive(Json)
 class Owner {
@@ -15,17 +16,17 @@ class Repo {
 }
 
 func parseError(text: str) -> str {
-  return match json.parse(text) {
-    Ok(_) => "ok"
-    Err(err) => err.str()
+  let decoded = try json.parse(text) catch err: JsonError {
+    return err.message()
   }
+  return "ok"
 }
 
 func decodeError(text: str) -> str {
-  return match json.decode<Repo>(text) {
-    Ok(_) => "ok"
-    Err(err) => err.str()
+  let decoded = try json.decode<Repo>(text) catch err: JsonError {
+    return err.message()
   }
+  return "ok"
 }
 
 let parseCases = [

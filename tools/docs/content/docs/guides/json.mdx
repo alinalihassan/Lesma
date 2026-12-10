@@ -7,25 +7,21 @@ The `json` module reads and writes JSON. This page covers parsing text and readi
 
 ## Parsing and reading
 
-`json.parse(text)` gives you a `Json` value. Index it with `[key]` and `[index]`, then ask for the type you expect with `asStr()`, `asInt()`, `asFloat()` or `asBool()`:
+`json.parse(text)` gives you a `Json` value; it throws a `JsonError` when the text is not JSON, so call it with `try`. Index it with `[key]` and `[index]`, then ask for the type you expect with `asStr()`, `asInt()`, `asFloat()` or `asBool()`:
 
 ```les
 import json
 
 let text = "{\"name\": \"Lesma\", \"stars\": 42, \"owner\": {\"login\": \"ada\"}, \"tags\": [\"llvm\", \"compiler\"]}"
 
-match json.parse(text) {
-  Ok(repo) => {
-    print(repo["name"].asStr() ?? "unnamed")
-    print(repo["stars"].asInt() ?? 0)
-    print(repo["owner"]["login"].asStr() ?? "nobody")
-    for tag in repo["tags"].asList() {
-      print(tag.asStr() ?? "")
-    }
-    print(repo["license"]["name"].asStr() ?? "no license")
-  }
-  Err(err) => print(err)
+let repo = try json.parse(text)
+print(repo["name"].asStr() ?? "unnamed")
+print(repo["stars"].asInt() ?? 0)
+print(repo["owner"]["login"].asStr() ?? "nobody")
+for tag in repo["tags"].asList() {
+  print(tag.asStr() ?? "")
 }
+print(repo["license"]["name"].asStr() ?? "no license")
 ```
 
 Reading never ends the program. A missing key, an index past the end, or a value of another type gives `null` at the end of the chain, so `?? fallback` covers every way the input can differ from what you expect.
@@ -44,20 +40,25 @@ A JSON object keeps its keys in order, an integer without a fraction or exponent
 
 ## Errors
 
-When the text is not JSON, `json.parse` gives a `JsonError` that says what is wrong and where:
+When the text is not JSON, `json.parse` throws a `JsonError` that says what is wrong and where. Handle it with `catch`, or use `try?` when any failure means "no value":
 
 ```les
 import json
+from json import JsonError
 
-for text in ["{\"a\": 1,}", "[1, 2", "{\n  \"a\": tru\n}"] {
-  match json.parse(text) {
-    Ok(_) => print("ok")
-    Err(err) => print(err)
+for text in ["{\"a\": 1,}", "[1, 2", "{\n  \"a\": tru\n}", "[1, 2]"] {
+  let doc = try json.parse(text) catch err: JsonError {
+    print("line ${err.line}, column ${err.column}: ${err.reason}")
+    continue
   }
+  print("ok: ${doc}")
 }
+
+let maybe = try? json.parse("not json")
+print(maybe is null)
 ```
 
-A `JsonError` has its `message`, plus the `line` and `column` for text that is not JSON, or the `path` for a value that does not fit a class (see below).
+A `JsonError` is an [`Error`](/docs/language/errors): `message()` gives the whole description. Its fields are the `reason`, plus the `line` and `column` for text that is not JSON, or the `path` for a value that does not fit a class (see below). Every function of the module that can fail throws `JsonError`, so one `catch e: JsonError` handles any of them.
 
 ## Building and writing JSON
 
@@ -84,6 +85,7 @@ Put `@derive(Json)` on a class to convert it. `json.decode<T>(text)` checks the 
 
 ```les
 import json
+from json import JsonError
 
 @derive(Json)
 class Owner {
@@ -101,25 +103,23 @@ class Repo {
 }
 
 let text = "{\"name\": \"lesma\", \"stars\": 42, \"owner\": {\"login\": \"ada\"}, \"tags\": [\"llvm\"]}"
-match json.decode<Repo>(text) {
-  Ok(repo) => {
-    print("${repo.name} by ${repo.owner.login}, ${repo.stars} stars")
-    print(json.encode(repo))
-  }
-  Err(err) => print(err)
-}
+let repo = try json.decode<Repo>(text)
+print("${repo.name} by ${repo.owner.login}, ${repo.stars} stars")
+print(json.encode(repo))
 
-match json.decode<Repo>("{\"name\": \"lesma\", \"stars\": \"many\", \"owner\": {}, \"tags\": []}") {
-  Ok(_) => print("decoded")
-  Err(err) => print(err)
+let bad = "{\"name\": \"lesma\", \"stars\": 42, \"owner\": {}, \"tags\": []}"
+let fallback = try json.decode<Repo>(bad) catch err: JsonError {
+  print("${err.path}: ${err.reason}")
+  Repo("unknown", 0, Owner("nobody"), [])
 }
+print(fallback.name)
 ```
 
-A key may be missing when its field has a default value (the field keeps it) or an optional type (it is `null`). An error names the first field that does not fit, with its path: `owner.login`, `tags[2]`.
+A key may be missing when its field has a default value (the field keeps it) or an optional type (it is `null`). The error names the first field that does not fit, with its path: `owner.login`, `tags[2]`.
 
 Fields can be `bool`, `int`, `float`, `str`, another `@derive(Json)` class, `Json` or `JsonValue` (taken as they are), and `list<T>`, `dict<str, T>` and `T?` of those. A class with `@derive(Json)` still gets its usual constructor: `Owner("ada")` above.
 
-To give a class another JSON shape, implement `JsonConvertible<T>` yourself with a static `fromJson` and a `toJson`, and it works with `json.decode` and `json.encode` the same way:
+To give a class another JSON shape, implement `JsonConvertible<T>` yourself with a static `fromJson` that throws `JsonError` and a `toJson`, and it works with `json.decode` and `json.encode` the same way:
 
 ```les
 import json
@@ -135,13 +135,13 @@ class Point impl JsonConvertible<Point> {
     self.y = y
   }
 
-  static func fromJson(value: Json) -> Result<Point, JsonError> {
+  static func fromJson(value: Json) throws -> Point {
     let x = value[0].asInt()
     let y = value[1].asInt()
     if x is null or y is null {
-      return Result<Point, JsonError>.Err(JsonError("a point is [x, y]"))
+      throw JsonError("a point is [x, y]")
     }
-    return Result<Point, JsonError>.Ok(Point(x, y))
+    return Point(x, y)
   }
 
   func toJson() -> Json {
@@ -150,17 +150,20 @@ class Point impl JsonConvertible<Point> {
 }
 
 print(json.encode(Point(3, 4)))
-match json.decode<Point>("[1, 2]") {
-  Ok(point) => print(point.x + point.y)
-  Err(err) => print(err)
+let point = try json.decode<Point>("[1, 2]")
+print(point.x + point.y)
+let origin = try json.decode<Point>("[1]") catch err {
+  print(err.message())
+  Point(0, 0)
 }
+print(json.encode(origin))
 ```
 
 ## Files
 
 ```les
 import json
-from json import Json
+from json import Json, JsonError
 
 @derive(Json)
 class Settings {
@@ -168,41 +171,39 @@ class Settings {
   var fontSize: int = 14
 }
 
-let error = json.writeFile("settings.json", Settings("dark"), 2)
-if error is not null {
-  print(error)
+try json.writeFile("settings.json", Settings("dark"), 2)
+let settings = try json.decodeFile<Settings>("settings.json")
+print("${settings.theme} ${settings.fontSize}")
+
+let missing = try json.readFile("missing.json") catch err: JsonError {
+  print(err.message())
+  Json()
 }
-match json.decodeFile<Settings>("settings.json") {
-  Ok(settings) => print("${settings.theme} ${settings.fontSize}")
-  Err(err) => print(err)
-}
-match json.readFile("missing.json") {
-  Ok(_) => print("found")
-  Err(err) => print(err)
-}
+print(missing.isNull())
 file("settings.json").delete()
 ```
 
-`json.writeFile` returns the error, or `null` once the file is written.
+`json.readFile` and `json.decodeFile` throw when the file cannot be read, as `json.writeFile` does when it cannot be written.
 
 ## API summary
 
 | Function | Result |
 | --- | --- |
-| `json.parse(text)` | `Result<Json, JsonError>` |
-| `json.decode<T>(text)` | `Result<T, JsonError>` for a `@derive(Json)` (or `JsonConvertible`) class |
+| `json.parse(text)` | `Json`; throws `JsonError` |
+| `json.decode<T>(text)` | a `T`, for a `@derive(Json)` (or `JsonConvertible`) class; throws `JsonError` |
 | `json.encode(value, indent)` | `str`, for a `Json`, a `JsonValue` or a class; `indent` > 0 puts one value per line |
-| `json.readFile(path)`, `json.decodeFile<T>(path)` | like `parse` and `decode`, from a file |
-| `json.writeFile(path, value, indent)` | `JsonError?`: `null` once written |
+| `json.readFile(path)`, `json.decodeFile<T>(path)` | like `parse` and `decode`, from a file; throw `JsonError` |
+| `json.writeFile(path, value, indent)` | nothing; throws `JsonError` when the file cannot be written |
 
 | Type | What it is |
 | --- | --- |
 | `Json` | A JSON value to read, change and write |
 | `JsonValue` | `null \| bool \| int \| float \| str \| list<JsonValue> \| dict<str, JsonValue>` |
-| `JsonError` | `message`, and `line`/`column` or `path` |
-| `JsonConvertible<T>` | `static func fromJson(value: Json) -> Result<T, JsonError>` and `func toJson() -> Json` |
+| `JsonError` | An `Error`: `message()`, `reason`, and `line`/`column` or `path` |
+| `JsonConvertible<T>` | `static func fromJson(value: Json) throws JsonError -> T` and `func toJson() -> Json` |
 
 ## See also
 
 - [HTTP Server](/docs/guides/http) and [HTTP Requests](/docs/guides/requests) for JSON in requests and responses.
+- [Errors](/docs/language/errors) for `throws`, `try` and `catch`.
 - [Decorators](/docs/language/decorators) for `@derive`.

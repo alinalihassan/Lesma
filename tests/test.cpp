@@ -667,7 +667,11 @@ func pu(k: int) -> P | str {
   }
   return P(k)
 }
-func res(k: int) -> Result<str, int> {
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+}
+func res(k: int) -> Outcome<str, int> {
   if k > 2 {
     return Ok("r" + "s")
   }
@@ -688,15 +692,15 @@ func captureLocal() -> int {
   }
   return f()
 }
-func captureBinding(r: Result<P, str>) -> int {
+func captureBinding(r: Outcome<P, str>) -> int {
   match r {
-    Result.Ok(p) => {
+    Outcome.Ok(p) => {
       let f = func() -> int {
         return p.get()
       }
       return f()
     }
-    Result.Err(_) => {
+    Outcome.Err(_) => {
       return 0
     }
   }
@@ -755,13 +759,13 @@ while i < 5 {
       {"optional_parameter_temporary", "  let k = maybe(P(2))\n"},
       {"is_check_temporary", "  let k = pu(i) is str\n"},
       {"match_temporary_scrutinee",
-       "  let k = match res(i) {\n    Result.Ok(_) => 1\n    Result.Err(_) => 2\n  }\n"},
+       "  let k = match res(i) {\n    Outcome.Ok(_) => 1\n    Outcome.Err(_) => 2\n  }\n"},
       {"subscript_temporary", "  let n = boxes()[0].get()\n"},
       {"dict_literal_union_value", "  var d: dict<str, P | str> = {\"k\": a}\n"},
       {"early_return_loop_block_binding", "  let k = scan(3)\n"},
       {"early_return_temporary_iterable", "  let k = find(2)\n"},
       {"lambda_captures_class_local", "  let k = captureLocal()\n"},
-      {"lambda_captures_match_binding", "  let k = captureBinding(Result<P, str>.Ok(P(i)))\n"},
+      {"lambda_captures_match_binding", "  let k = captureBinding(Outcome<P, str>.Ok(P(i)))\n"},
   };
   for (const auto& [name, body] : bodies) {
     runArcPatternReportsZero(name, prelude + body + "  i += 1\n}\n");
@@ -895,12 +899,16 @@ if payload is not int or payload as int != 7 {
 }
 
 TEST(ArcDebugRuntimeTests, GenericEnumPayloadOverwriteReportsZero) {
-  runArcPatternReportsZero("generic_enum_payload_zero",
-                           BOX_CLASS + R"(var current: Result<Box, int> = Result.Ok(Box(1))
-current = Result.Err(2)
+  runArcPatternReportsZero("generic_enum_payload_zero", BOX_CLASS + R"(enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+}
+
+var current: Outcome<Box, int> = Outcome.Ok(Box(1))
+current = Outcome.Err(2)
 if match current {
-  Result.Err(value) => value == 2
-  Result.Ok(_) => false
+  Outcome.Err(value) => value == 2
+  Outcome.Ok(_) => false
 } == false {
   exit(1)
 }
@@ -1678,9 +1686,9 @@ TEST(FormatterTests, FormatSourceKeepsBlankLineAfterImportsBeforeLet) {
 }
 
 TEST(FormatterTests, FormatSourceSupportsValuePositionTypeReceivers) {
-  EXPECT_EQ(format("func wrap() -> Result<int, int> {\nreturn Result<int, int>.Ok(1)\n}\n"),
-            "func wrap() -> Result<int, int> {\n"
-            "  return Result<int, int>.Ok(1)\n"
+  EXPECT_EQ(format("func wrap() -> Outcome<int, int> {\nreturn Outcome<int, int>.Ok(1)\n}\n"),
+            "func wrap() -> Outcome<int, int> {\n"
+            "  return Outcome<int, int>.Ok(1)\n"
             "}\n");
 }
 
@@ -2074,8 +2082,13 @@ TEST(AnalysisIndexTests, MemberAccessesCarryDeclarationIdentity) {
 }
 
 TEST(AnalysisIndexTests, ValuePositionGenericEnumConstructorIsIndexed) {
-  constexpr auto source = R"(func wrap() -> Result<int, int> {
-  return Result<int, int>.Ok(1)
+  constexpr auto source = R"(enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+}
+
+func wrap() -> Outcome<int, int> {
+  return Outcome<int, int>.Ok(1)
 }
 )";
 
@@ -2086,7 +2099,7 @@ TEST(AnalysisIndexTests, ValuePositionGenericEnumConstructorIsIndexed) {
   bool sawOkConstructorUsage = false;
 
   for (const IndexedSymbolOccurrence& occurrence : result.index.symbolOccurrences) {
-    if (occurrence.name == "Result" && occurrence.isTypePosition) {
+    if (occurrence.name == "Outcome" && occurrence.isTypePosition) {
       ASSERT_TRUE(occurrence.declaration.has_value());
       ++resultTypeOccurrenceCount;
     }

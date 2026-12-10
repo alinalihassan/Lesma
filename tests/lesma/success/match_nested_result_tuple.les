@@ -1,7 +1,10 @@
-// Nested `match` on `Result` carrying tuple payloads: each `match` gets contextual tuple type.
-from base import Result
+// Nested `match` on `Outcome` carrying tuple payloads: each `match` gets contextual tuple type.
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+}
 
-func row(ok: bool) -> Result<(int, str), int> {
+func row(ok: bool) -> Outcome<(int, str), int> {
   if ok {
     return Ok((1, "a"))
   }
@@ -10,14 +13,14 @@ func row(ok: bool) -> Result<(int, str), int> {
 
 func main() -> int {
   let out: (int, str) = match row(true) {
-    Result.Ok(_) => match row(true) {
-      Result.Ok(_) => (2, "k")
-      Result.Err(_) => {
+    Outcome.Ok(_) => match row(true) {
+      Outcome.Ok(_) => (2, "k")
+      Outcome.Err(_) => {
         exit(1)
         (0, "e")
       }
     }
-    Result.Err(_) => (9, "z")
+    Outcome.Err(_) => (9, "z")
   }
   if out[0] != 2 {
     return 2

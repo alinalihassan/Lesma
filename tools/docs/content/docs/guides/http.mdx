@@ -2,7 +2,7 @@
 title: HTTP Server
 description: |
   Serve HTTP with the http module: routes with parameters and wildcards, middleware, JSON,
-  cookies, sub-apps, and tests that call your app without opening a socket.
+  cookies, errors, sub-apps, and tests that call your app without opening a socket.
 ---
 
 `http` is a web framework and HTTP/1.1 server in the style of [Hono](https://hono.dev): you
@@ -14,12 +14,13 @@ from http import App, Context, Response
 let app = App()
 app.get("/", func(c: Context) -> Response => c.text("Hello!"))
 app.get("/users/:id", func(c: Context) -> Response => c.text("user ${c.req.param("id") ?? ""}"))
-app.serve(3000)
+try app.serve(3000)
 ```
 
 `app.serve(port, host, workers)` blocks while the server runs. It keeps connections alive and
 answers pipelined requests in order. `workers` is the number of event-loop threads (`0` for one
-per CPU core). `serve` and `start` work on macOS and Linux.
+per CPU core). `serve` and `start` work on macOS and Linux; they throw a `NetError` (from the
+`net` module) when the server cannot listen, for example because the port is taken.
 
 ## Calling your app in tests
 
@@ -70,8 +71,8 @@ A `HEAD` request is answered by the `GET` route when there is no `HEAD` route, w
 | `header(name)`, `headers()` | headers, case-insensitive (`headers()` has lowercase names) |
 | `cookie(name)`, `cookies()` | cookies from the `Cookie` header |
 | `text()`, `bytes()` | the body |
-| `json()` | the body parsed as JSON (`Result<Json, JsonError>`) |
-| `json<T>()` | the body decoded into a `@derive(Json)` class (`Result<T, JsonError>`) |
+| `json()` | the body parsed as JSON; throws a `JsonError` when it is not JSON |
+| `json<T>()` | the body decoded into a `@derive(Json)` class; throws a `JsonError` when it does not fit |
 
 ## Responses
 
@@ -79,6 +80,7 @@ The `Context` builds responses, adding the headers and status set on it:
 
 ```les
 from http import App, Context, Response
+from json import JsonError
 
 @derive(Json)
 class User {
@@ -92,10 +94,10 @@ app.get("/user", func(c: Context) -> Response {
   return c.json({"name": "Ada", "roles": ["admin"]})
 })
 app.post("/users", func(c: Context) -> Response {
-  return match c.req.json<User>() {
-    Ok(user) => c.json(user, 201)
-    Err(err) => c.text("bad request: ${err}", 400)
+  let user = try c.req.json<User>() catch e: JsonError {
+    return c.text("bad request: ${e.message()}", 400)
   }
+  return c.json(user, 201)
 })
 app.get("/old", func(c: Context) -> Response => c.redirect("/user", 301))
 
@@ -151,6 +153,57 @@ every path). `c.set(key, value)` stores a value for the handlers after it, read 
 `c.get(key)` (an `any?`). `http.cors(origin)` is a ready-made middleware that adds the CORS
 headers and answers preflight `OPTIONS` requests.
 
+## Errors
+
+Handlers and middleware may throw (see [Errors](/docs/language/errors)). An `HttpError` answers
+the request with its status, and with its reason as the body (the status's reason phrase when it
+is given none), so a handler can stop wherever it finds the request cannot be served:
+
+```les
+from http import App, Context, Response, HttpError
+
+let app = App()
+app.get("/admin", func(c: Context) -> Response {
+  if c.req.header("authorization") is null {
+    throw HttpError(401)
+  }
+  return c.text("welcome")
+})
+app.post("/sum", func(c: Context) -> Response {
+  let body = try c.req.json()
+  let a = body["a"].asInt()
+  let b = body["b"].asInt()
+  if a is null or b is null {
+    throw HttpError(422, "a and b must be integers")
+  }
+  return c.json({"sum": a + b})
+})
+
+print(app.request("/admin").status)                          // 401
+print(app.request("/sum", "POST", "{\"a\": 1, \"b\": 2}").body)  // {"sum":3}
+print(app.request("/sum", "POST", "{\"a\": 1}").body)          // a and b must be integers
+print(app.request("/sum", "POST", "not json").status)        // 500
+```
+
+Any other error, such as the `JsonError` of a body that is not JSON above, is answered with
+`500 Internal Server Error`, and its message goes to stderr; the response does not show it.
+`app.onError(handler)` replaces that answer: the handler gets the error and the context.
+
+```les
+from http import App, Context, Response
+
+let app = App()
+app.post("/echo", func(c: Context) -> Response => c.json(try c.req.json()))
+app.onError(func(err: Error, c: Context) -> Response {
+  return c.json({"error": err.message()}, 400)
+})
+
+print(app.request("/echo", "POST", "{oops").body)
+```
+
+An error never reaches the middleware around the handler that threw it: `next()` returns the
+response it became, so middleware still adds its headers to it.
+
 ## Larger apps
 
 `app.basePath("/api")` returns a view of the app whose routes and middleware are under `/api`.
@@ -177,9 +230,10 @@ print(app.request("/users/7").body)    // user 7
 
 ## Running in the background
 
-`app.start(port, host, workers)` starts the server on other threads and returns a `Server`
-(`Result<Server, HttpError>`), for programs that do other work, or tests that call the server
-over the network. Without a port it listens on a free one, which `server.port()` gives:
+`app.start(port, host, workers)` starts the server on other threads and returns a `Server`, for
+programs that do other work, or tests that call the server over the network. Like `serve`, it
+throws a `NetError` when it cannot listen. Without a port it listens on a free one, which
+`server.port()` gives:
 
 ```les nocheck
 import requests
@@ -188,12 +242,8 @@ from http import App, Context, Response
 let app = App()
 app.get("/", func(c: Context) -> Response => c.text("Hi"))
 
-match app.start() {
-  Ok(server) => {
-    let res = requests.get("http://127.0.0.1:${server.port()}/")
-    print(res.text)    // Hi
-    server.stop()
-  }
-  Err(err) => print("could not start: ${err}")
-}
+let server = try app.start()
+let res = try requests.get("http://127.0.0.1:${server.port()}/")
+print(res.text)    // Hi
+server.stop()
 ```

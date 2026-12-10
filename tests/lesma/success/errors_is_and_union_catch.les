@@ -1,0 +1,101 @@
+// `catch e: A | B` takes several classes at once (`e` is their union), and `is` tells the class
+// of an error apart: on that union, and on the `Error` of a clause without a type.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class NotFound impl Error {
+  let path: str
+
+  func message() -> str {
+    return "no ${self.path}"
+  }
+}
+
+class Denied impl Error {
+  let user: str
+
+  func message() -> str {
+    return "${self.user} may not"
+  }
+}
+
+class Busy impl Error {
+  func message() -> str {
+    return "busy"
+  }
+}
+
+class VeryBusy : Busy {
+  func new() {
+    super.new()
+  }
+}
+
+func open(kind: int) throws -> int {
+  if kind == 1 {
+    throw NotFound("a.txt")
+  }
+  if kind == 2 {
+    throw Denied("eve")
+  }
+  if kind == 3 {
+    throw Busy()
+  }
+  if kind == 4 {
+    throw VeryBusy()
+  }
+  return 7
+}
+
+// One clause for two classes, with a line that differs.
+func describe(kind: int) -> str {
+  let value = try open(kind) catch e: NotFound | Denied {
+    var text = "refused: ${e.message()}"
+    if e is NotFound {
+      text = text + " (${e.path})"
+    }
+    return text
+  } catch e: Busy {
+    return "later"
+  }
+  return "opened ${value}"
+}
+
+// A clause without a type: `e` is an `Error`, narrowed by `is`.
+func classify(kind: int) -> str {
+  let value = try open(kind) catch e {
+    if e is NotFound {
+      return "missing ${e.path}"
+    }
+    if e is Denied {
+      return "denied ${e.user}"
+    }
+    if e is VeryBusy {
+      return "very busy"
+    }
+    if e is not Busy {
+      return "unexpected"
+    }
+    return e.message()
+  }
+  return "ok ${value}"
+}
+
+func isBusy(error: Error) -> bool {
+  return error is Busy
+}
+
+check(describe(0) == "opened 7", 1)
+check(describe(1) == "refused: no a.txt (a.txt)", 2)
+check(describe(2) == "refused: eve may not", 3)
+check(describe(3) == "later", 4)
+check(describe(4) == "later", 5)
+check(classify(0) == "ok 7", 6)
+check(classify(1) == "missing a.txt", 7)
+check(classify(2) == "denied eve", 8)
+check(classify(3) == "busy", 9)
+check(classify(4) == "very busy", 10)
+check(isBusy(Busy()) and not isBusy(Denied("x")), 11)

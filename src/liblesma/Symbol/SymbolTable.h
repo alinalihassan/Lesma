@@ -42,6 +42,11 @@ public:
    * it; other lookups, and every lookup without one, see a variadic parameter as the plain
    * `list<T>` it is. Nests: a call resolved inside another's arguments has its own.
    */
+  /** While a module is typechecked: a function that can throw does not match a parameter whose
+   *  type cannot (the callee would not look for the error). Codegen resolves the overloads the
+   *  typechecker accepted again, with function types of its own that do not all say `throws`. */
+  static thread_local bool checksThrows;
+
   class VariadicCall {
   public:
     VariadicCall(std::string name, bool passesList);

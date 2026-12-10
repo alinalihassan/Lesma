@@ -23,16 +23,13 @@ app.get("/id/:id", func(c: Context) -> Response {
       return c.text("${c.req.param("id") ?? ""} ${c.req.query("name") ?? ""}")
     })
 app.post("/json", func(c: Context) -> Response {
-      return match c.req.json() {
-        Ok(body) => c.json(body)
-        Err(_) => c.text("bad json", 400)
+      let body = try c.req.json() catch e {
+        return c.text("bad json", 400)
       }
+      return c.json(body)
     })
 
-match app.serve(port, "127.0.0.1", workers) {
-  Ok(_) => exit(0)
-  Err(err) => {
-    print("server failed: ${err}")
-    exit(1)
-  }
+try app.serve(port, "127.0.0.1", workers) catch e {
+  print("server failed: ${e.message()}")
+  exit(1)
 }

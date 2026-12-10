@@ -8,11 +8,7 @@ func check(cond: bool, code: int) {
 }
 
 func compiled(pattern: str) -> Regex {
-  let re = regex.compile(pattern).unwrap()
-  if re is not null {
-    return re
-  }
-  exit(100)
+  return try! regex.compile(pattern)
 }
 
 // Patterns that take exponential time in a naive backtracking matcher finish quickly: a
@@ -57,7 +53,7 @@ check(total == 8000, 17)
 var hits: int = 0
 i = 0
 while i < 2000 {
-  if regex.test("^\\d+\$", "${i}") {
+  if try regex.test("^\\d+\$", "${i}") {
     hits += 1
   }
   i += 1

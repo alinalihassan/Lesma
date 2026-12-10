@@ -828,8 +828,10 @@ auto LlvmTypeLayout::getOrCreateTaggedArcFn(Type* type, bool release) -> llvm::F
   return fn;
 }
 
-auto LlvmTypeLayout::getOrCreateDestroyFn(Type* type) -> llvm::Function* {
-  std::string const name = "__lesma_arc_destroy_" + MangleUtils::getTypeMangledName({}, type);
+auto LlvmTypeLayout::getOrCreateDestroyFn(Type* type, bool neverBuilt) -> llvm::Function* {
+  std::string const name =
+      std::string(neverBuilt ? "__lesma_arc_destroy_unbuilt_" : "__lesma_arc_destroy_") +
+      MangleUtils::getTypeMangledName({}, type);
   if (auto* existing = mod.getFunction(name)) {
     return existing;
   }
@@ -851,7 +853,7 @@ auto LlvmTypeLayout::getOrCreateDestroyFn(Type* type) -> llvm::Function* {
     unsigned const offset = type->isClassWithoutVtableSlot() ? 0U : 1U;
     // `deinit` runs first, on an object that counts as alive again (so it can pass `self` on).
     std::vector<llvm::Function*> const deinits =
-        deinitsOf ? deinitsOf(type) : std::vector<llvm::Function*>{};
+        deinitsOf && !neverBuilt ? deinitsOf(type) : std::vector<llvm::Function*>{};
     if (!deinits.empty()) {
       auto* headerSize = builder.getInt64(typeAllocSize(getArcHeaderType()));
       auto* count = builder.CreateStructGEP(

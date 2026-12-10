@@ -303,6 +303,9 @@ private:
     std::vector<bool> isSsa;
     std::vector<llvm::Value*> ssaValues;
     std::vector<std::pair<llvm::BasicBlock*, llvm::BasicBlock*>> loops; // (next pass, after)
+    /// The `TryStmt`s whose bodies are being written: where a throw goes, and the local it
+    /// stores the error in.
+    std::vector<std::pair<llvm::BasicBlock*, ir::LocalId>> handlers;
     llvm::Value* environment = nullptr;
     // An async function, once it has begun: its coroutine, and where its paths end.
     llvm::Value* coroId = nullptr;
@@ -503,14 +506,16 @@ private:
   /// The vtable of \p cls: its methods by slot; null for a class outside any hierarchy.
   auto vtableOf(Type* cls, llvm::SMRange span) -> llvm::Constant* {
     const ir::ClassInfo* const info = classInfo(cls);
-    if (info == nullptr || info->vtable.empty() || cls->isClassWithoutVtableSlot()) {
+    if (info == nullptr || (info->vtable.empty() && info->ancestry.empty()) ||
+        cls->isClassWithoutVtableSlot()) {
       return nullptr;
     }
     std::string const name = "__lesma_vtable_" + MangleUtils::getTypeMangledName({}, cls);
     if (auto* existing = llvmMod->getGlobalVariable(name, true)) {
       return existing;
     }
-    std::vector<llvm::Constant*> slots;
+    // First the classes the object is (`|C|Base|`), which `is` reads; then the methods.
+    std::vector<llvm::Constant*> slots{constantText(info->ancestry)};
     for (const std::string& method : info->vtable) {
       slots.push_back(functionNamed(method, span));
     }
@@ -530,7 +535,11 @@ private:
     if (it == program.witnessTables.end()) {
       throw CodegenError(span, "LesmaIR backend: no witness table {}", name);
     }
+    // First the classes the object is (`|C|Base|`), which `is` on a trait value reads.
     std::vector<llvm::Constant*> slots;
+    auto ancestry = program.witnessAncestry.find(name);
+    slots.push_back(constantText(ancestry != program.witnessAncestry.end() ? ancestry->second
+                                                                           : std::string{"|"}));
     for (const std::string& method : it->second) {
       slots.push_back(functionNamed(method, span));
     }
@@ -539,6 +548,74 @@ private:
                                            llvm::ConstantArray::get(type, slots), globalName);
     hideShared(table);
     return table;
+  }
+
+  /// A constant NUL-terminated copy of \p text (one per text in the module).
+  auto constantText(const std::string& text) -> llvm::Constant* {
+    auto [it, inserted] = constantTexts.try_emplace(text, nullptr);
+    if (inserted) {
+      llvm::Constant* const bytes = llvm::ConstantDataArray::getString(llvmMod->getContext(), text);
+      auto* global = new llvm::GlobalVariable(*llvmMod, bytes->getType(), true,
+                                              llvm::GlobalValue::PrivateLinkage, bytes, ".text");
+      global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+      it->second = global;
+    }
+    return it->second;
+  }
+  std::unordered_map<std::string, llvm::Constant*> constantTexts;
+
+  // ── Errors ─────────────────────────────────────────────────────────────────
+
+  /// Where this thread keeps the error in flight: an object and its `Error` witness table.
+  auto errorSlot() -> llvm::Value* {
+    if (targetIsWasm()) {
+      // No runtime library and no threads: one slot, which every module defines alike.
+      auto* type = llvm::ArrayType::get(builder.getPtrTy(), 2U);
+      if (auto* existing = llvmMod->getGlobalVariable("__lesma_error_slot", true)) {
+        return existing;
+      }
+      auto* slot =
+          new llvm::GlobalVariable(*llvmMod, type, false, llvm::GlobalValue::WeakODRLinkage,
+                                   llvm::Constant::getNullValue(type), "__lesma_error_slot");
+      slot->setVisibility(llvm::GlobalValue::HiddenVisibility);
+      return slot;
+    }
+    return builder.CreateCall(layout.runtimeFunc("__lesma_rt_error_slot", builder.getPtrTy(), {}));
+  }
+
+  auto errorTraceCall(const char* name, llvm::ArrayRef<llvm::Value*> args) -> void {
+    if (targetIsWasm()) {
+      return; // no runtime to keep the trace
+    }
+    llvm::SmallVector<llvm::Type*, 1> params(args.size(), builder.getPtrTy());
+    builder.CreateCall(layout.runtimeFunc(name, builder.getVoidTy(), params), args);
+  }
+
+  /// `throw`: \p error to the innermost handler being written, or out of the function.
+  auto emitThrow(llvm::Value* error, const std::string& location, llvm::SMRange span) -> void {
+    if (!location.empty()) {
+      errorTraceCall("__lesma_rt_error_trace_push", {constantText(location)});
+    }
+    if (!cur.handlers.empty()) {
+      auto [handler, local] = cur.handlers.back();
+      builder.CreateStore(error, cur.slots[local]);
+      builder.CreateBr(handler);
+      return;
+    }
+    if (cur.coroHandle != nullptr || cur.irFn->mangledName == "main") {
+      notImplemented(span, "an error leaving an async function or the program's top level");
+    }
+    llvm::Value* const slot = errorSlot();
+    llvm::Type* const ptr = builder.getPtrTy();
+    builder.CreateStore(builder.CreateExtractValue(error, 0U), slot);
+    builder.CreateStore(builder.CreateExtractValue(error, 1U),
+                        builder.CreateConstInBoundsGEP1_64(ptr, slot, 1U));
+    llvm::Type* const result = cur.llvmFn->getReturnType();
+    if (result->isVoidTy()) {
+      builder.CreateRetVoid();
+    } else {
+      builder.CreateRet(llvm::Constant::getNullValue(result));
+    }
   }
 
   // ── Closure environments and boxes ─────────────────────────────────────────
@@ -681,6 +758,16 @@ private:
         }
         return;
       }
+      if (const auto* check = std::get_if<ir::ErrorCheck>(&payload)) {
+        selfExpr(selfExpr, selfBlock, check->value, blockDefs, inCondBranch);
+        // The error path: what it defines is not there after the check.
+        std::vector<ir::LocalId> errorDefs;
+        selfBlock(selfBlock, selfExpr, check->onError, errorDefs);
+        for (ir::LocalId lid : errorDefs) {
+          defined[lid] = false;
+        }
+        return;
+      }
       if (const auto* be = std::get_if<ir::BlockExpr>(&payload)) {
         std::vector<ir::LocalId> nestedDefs;
         selfBlock(selfBlock, selfExpr, be->block, nestedDefs);
@@ -769,6 +856,15 @@ private:
         } else if (const auto* finish = std::get_if<ir::CoroFinishStmt>(&payload)) {
           bad[finish->task] = true;
           selfExpr(selfExpr, selfBlock, finish->wake, blockDefs, false);
+        } else if (const auto* attempt = std::get_if<ir::TryStmt>(&payload)) {
+          bad[attempt->error] = true; // stored by every throw in the body
+          for (ir::BlockId child : {attempt->body, attempt->handler}) {
+            std::vector<ir::LocalId> childDefs;
+            selfBlock(selfBlock, selfExpr, child, childDefs);
+            for (ir::LocalId lid : childDefs) {
+              defined[lid] = false;
+            }
+          }
         } else {
           ir::forEachStmtChild(
               irFn.stmts[sid],
@@ -1129,6 +1225,19 @@ private:
             builder.CreateStore(emitBox(cur.irFn->locals[p.local]), cur.slots[p.local]);
           } else if constexpr (std::is_same_v<T, ir::TrapStmt>) {
             layout.emitRuntimeFailure(p.message + "\n");
+          } else if constexpr (std::is_same_v<T, ir::ThrowStmt>) {
+            emitThrow(emitExpr(p.error), p.location, stmt.span);
+          } else if constexpr (std::is_same_v<T, ir::TryStmt>) {
+            auto* handlerBB = newBlock("try.handler");
+            auto* endBB = newBlock("try.end");
+            cur.handlers.emplace_back(handlerBB, p.error);
+            emitBlock(p.body);
+            cur.handlers.pop_back();
+            branchTo(endBB);
+            builder.SetInsertPoint(handlerBB);
+            emitBlock(p.handler);
+            branchTo(endBB);
+            builder.SetInsertPoint(endBB);
           } else {
             notImplemented(stmt.span, "this kind of statement");
           }
@@ -1567,6 +1676,27 @@ private:
       }
       return builder.getInt64(find ? -2 : -1);
     }
+    case IntrinsicId::ErrorTake: {
+      llvm::Value* const slot = errorSlot();
+      llvm::Value* const second = builder.CreateConstInBoundsGEP1_64(ptr, slot, 1U);
+      llvm::Value* error = llvm::PoisonValue::get(layout.getTraitExistentialType());
+      error = builder.CreateInsertValue(error, builder.CreateLoad(ptr, slot), 0U);
+      error = builder.CreateInsertValue(error, builder.CreateLoad(ptr, second), 1U);
+      builder.CreateStore(llvm::ConstantPointerNull::get(builder.getPtrTy()), slot);
+      return error;
+    }
+    case IntrinsicId::ErrorTraceClear:
+      errorTraceCall("__lesma_rt_error_trace_clear", {});
+      return nullptr;
+    case IntrinsicId::ErrorTracePrint:
+      errorTraceCall("__lesma_rt_error_trace_print", {});
+      return nullptr;
+    case IntrinsicId::DestroyUnbuilt:
+      builder.CreateCall(
+          layout.getOrCreateDestroyFn(TypeUtils::classPointeeOrSelf(call.typeArgs.front()),
+                                      /*neverBuilt=*/true),
+          {args[0]});
+      return nullptr;
     default:
       for (const IntrinsicSpec& spec : detail::INTRINSIC_SPECS) {
         if (spec.id == call.id) {
@@ -2257,9 +2387,8 @@ private:
               vtable = builder.CreateSelect(builder.CreateIsNull(vtable), own, vtable);
             }
             llvm::Value* const method = builder.CreateLoad(
-                builder.getPtrTy(),
-                builder.CreateInBoundsGEP(builder.getPtrTy(), vtable,
-                                          builder.getInt64(p.vtableSlot)));
+                builder.getPtrTy(), builder.CreateInBoundsGEP(builder.getPtrTy(), vtable,
+                                                              builder.getInt64(p.vtableSlot + 1U)));
             llvm::SmallVector<llvm::Value*, 8> args{receiver};
             for (llvm::Value* arg : emitArgs(p.args)) {
               args.push_back(arg);
@@ -2307,7 +2436,7 @@ private:
             llvm::Value* const method = builder.CreateLoad(
                 builder.getPtrTy(),
                 builder.CreateInBoundsGEP(builder.getPtrTy(), builder.CreateExtractValue(value, 1U),
-                                          builder.getInt64(p.witnessSlot)));
+                                          builder.getInt64(p.witnessSlot + 1U)));
             llvm::SmallVector<llvm::Value*, 8> args{builder.CreateExtractValue(value, 0U)};
             llvm::SmallVector<llvm::Type*, 8> params{builder.getPtrTy()};
             for (llvm::Value* arg : emitArgs(p.args)) {
@@ -2389,6 +2518,57 @@ private:
             return p.tail != ir::INVALID_ID ? emitExpr(p.tail) : nullptr;
           } else if constexpr (std::is_same_v<T, ir::FormatToStr>) {
             return emitText(emitExpr(p.value), exprType(p.value), type, span, p.prefix);
+          } else if constexpr (std::is_same_v<T, ir::ErrorCheck>) {
+            llvm::Value* const value = emitExpr(p.value);
+            llvm::Value* const object = builder.CreateLoad(builder.getPtrTy(), errorSlot());
+            auto* failed = newBlock("error");
+            auto* ok = newBlock("no.error");
+            llvm::MDBuilder weights(llvmMod->getContext());
+            builder.CreateCondBr(builder.CreateIsNotNull(object), failed, ok,
+                                 weights.createUnlikelyBranchWeights());
+            builder.SetInsertPoint(failed);
+            emitBlock(p.onError);
+            if (!builder.GetInsertBlock()->hasTerminator()) {
+              builder.CreateUnreachable();
+            }
+            builder.SetInsertPoint(ok);
+            return value;
+          } else if constexpr (std::is_same_v<T, ir::TraitIs>) {
+            llvm::Value* const value = emitExpr(p.value);
+            llvm::Value* const ancestry =
+                builder.CreateLoad(builder.getPtrTy(), builder.CreateExtractValue(value, 1U));
+            llvm::Value* const found =
+                builder.CreateCall(layout.runtimeFunc("strstr", builder.getPtrTy(),
+                                                      {builder.getPtrTy(), builder.getPtrTy()}),
+                                   {ancestry, constantText(p.needle)});
+            return builder.CreateIsNotNull(found);
+          } else if constexpr (std::is_same_v<T, ir::TraitUnbox>) {
+            return builder.CreateExtractValue(emitExpr(p.value), 0U);
+          } else if constexpr (std::is_same_v<T, ir::ClassIs>) {
+            llvm::Value* const object = emitExpr(p.value);
+            Type* const cls = TypeUtils::classPointeeOrSelf(exprType(p.value));
+            if (cls->isClassWithoutVtableSlot()) {
+              return builder.getFalse(); // no subclass can exist
+            }
+            llvm::Value* const vtable = builder.CreateLoad(
+                builder.getPtrTy(),
+                builder.CreateStructGEP(layout.getNominalStructType(cls), object, 0U));
+            auto* fromVtable = newBlock("is.vtable");
+            auto* done = newBlock("is.done");
+            llvm::BasicBlock* const before = builder.GetInsertBlock();
+            builder.CreateCondBr(builder.CreateIsNull(vtable), done, fromVtable);
+            builder.SetInsertPoint(fromVtable);
+            llvm::Value* const listed = builder.CreateLoad(builder.getPtrTy(), vtable);
+            builder.CreateBr(done);
+            builder.SetInsertPoint(done);
+            auto* ancestry = builder.CreatePHI(builder.getPtrTy(), 2U);
+            ancestry->addIncoming(constantText(p.staticAncestry), before);
+            ancestry->addIncoming(listed, fromVtable);
+            llvm::Value* const found =
+                builder.CreateCall(layout.runtimeFunc("strstr", builder.getPtrTy(),
+                                                      {builder.getPtrTy(), builder.getPtrTy()}),
+                                   {ancestry, constantText(p.needle)});
+            return builder.CreateIsNotNull(found);
           } else {
             notImplemented(span, "this kind of expression (`any`, trait values, virtual calls, "
                                  "await)");

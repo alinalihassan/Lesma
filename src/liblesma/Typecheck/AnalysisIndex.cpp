@@ -462,6 +462,15 @@ auto AnalysisIndexBuilder::expression(const Expression* expr) -> void {
   } else if (auto const* blockExpr = llvm::dyn_cast<BlockExpr>(expr)) {
     statement(blockExpr->getBody());
     expression(blockExpr->getTailExpr());
+  } else if (auto const* tryExpr = llvm::dyn_cast<TryExpr>(expr)) {
+    expression(tryExpr->getOperand());
+    for (const CatchClause& clause : tryExpr->getClauses()) {
+      if (!clause.name.empty()) {
+        declare(clause.name, clause.nameSpan, IndexedTokenKind::Variable, clause.binding);
+      }
+      expression(clause.type.get());
+      expression(clause.body.get());
+    }
   } else if (auto const* match = llvm::dyn_cast<MatchExpr>(expr)) {
     expression(match->getScrutinee());
     for (const MatchArm& arm : match->getArms()) {
@@ -613,6 +622,8 @@ auto AnalysisIndexBuilder::statement(const Statement* stmt, bool inClass) -> voi
     expression(assign->getRightHandSide());
   } else if (auto const* ret = llvm::dyn_cast<Return>(stmt)) {
     expression(ret->getValue());
+  } else if (auto const* thrown = llvm::dyn_cast<Throw>(stmt)) {
+    expression(thrown->getValue());
   } else if (auto const* defer = llvm::dyn_cast<Defer>(stmt)) {
     statement(defer->getStatement());
   } else if (auto const* compound = llvm::dyn_cast<Compound>(stmt)) {

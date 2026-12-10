@@ -13,59 +13,67 @@ HTTP use [requests](/docs/guides/requests) instead.
 ```les nocheck
 import net
 
-match net.connect("example.com", 80, 5.0) {      // 5 s timeout for connect, reads and writes
-    Ok(conn) => {
-        conn.write("HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
-        print(conn.readLine() ?? "")              // HTTP/1.0 200 OK
-        conn.close()
-    }
-    Err(err) => print("failed: ${err.str()}")
-}
+let conn = try net.connect("example.com", 80, 5.0)   // 5 s timeout for connect, reads and writes
+try conn.write("HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+print((try conn.readLine()) ?? "")                    // HTTP/1.0 200 OK
+conn.close()
 ```
 
 `net.connect(host, port, timeout)` takes the timeout in seconds; leave it out (or pass `0.0`) to
 wait forever.
 
-A **`TcpStream`** has `write(text) -> bool`, `read(maxBytes)` (`""` at end of stream, `null` on
-error or timeout), `readLine()` (without the line ending, `null` at the end), `readAll()`,
-`setTimeout(seconds)`, `closeWrite()`, `peerAddress()` and `close()`. There is no `writeLine`:
-text protocols such as HTTP end lines with `"\r\n"`, so write `conn.write(line + "\r\n")`.
-Text keeps every byte, 0 bytes included; to work with bytes one by one, use `writeBytes(bytes)`,
-`readBytes(maxBytes)` and `readAllBytes()`, with `list<uint8>` bytes. They mix freely with
-`readLine`, whose read-ahead keeps every byte.
+A **`TcpStream`** has `write(text)`, `read(maxBytes)` (`""` at the end of the stream),
+`readLine()` (without the line ending, `null` at the end), `readAll()`, `setTimeout(seconds)`,
+`closeWrite()`, `peerAddress()` and `close()`. There is no `writeLine`: text protocols such as
+HTTP end lines with `"\r\n"`, so write `conn.write(line + "\r\n")`. Text keeps every byte, 0
+bytes included; to work with bytes one by one, use `writeBytes(bytes)`, `readBytes(maxBytes)` and
+`readAllBytes()`, with `list<uint8>` bytes. They mix freely with `readLine`, whose read-ahead keeps
+every byte.
+
+## Errors
+
+Everything that touches the network [throws](/docs/language/errors) a **`NetError`** when it
+fails: a name that does not resolve, a refused connection, a peer that went away, a read or write
+that ran out of its timeout, a stream that is already closed. Its `message()` says what was being
+done and why, and `timedOut` tells a timeout from other failures:
+
+```les nocheck
+import net
+from net import NetError
+
+try {
+    let conn = net.connect("127.0.0.1", 1)
+    conn.close()
+} catch e: NetError {
+    print(e.message())        // cannot connect to 127.0.0.1:1: Connection refused
+    print(e.timedOut)         // false
+}
+```
 
 ## A server
 
 ```les nocheck
 import net
-
 from net import TcpListener
 
-func serve(listener: TcpListener) {
+func serve(listener: TcpListener) throws {
     print("listening on ${listener.port()}")
     while true {
-        let conn = listener.accept()
-        if conn is not null {
-            let line = conn.readLine() ?? ""
-            conn.write("you said: " + line + "\r\n")
-            conn.close()
-        }
+        let conn = try listener.accept()
+        let line = (try conn.readLine()) ?? ""
+        try conn.write("you said: " + line + "\r\n")
+        conn.close()
     }
 }
 
-match net.listen("127.0.0.1", 8080) {   // port 0 picks a free port
-    Ok(listener) => serve(listener)
-    Err(err) => print("cannot listen: ${err.str()}")
-}
+try serve(try net.listen("127.0.0.1", 8080))   // port 0 picks a free port
 ```
 
-Servers handle one connection at a time (there are no threads yet).
-
-`listener.setTimeout(seconds)` bounds how long `accept()` waits: it returns `null` when no
-connection came in time (and `isOpen()` is still true), so a server can stop waiting to check
-something else. `0`, the default, waits forever.
+`listener.setTimeout(seconds)` bounds how long `accept()` waits: when no connection came in time it
+throws a `NetError` whose `timedOut` is true (and `isOpen()` is still true), so a server can stop
+waiting to check something else. `0`, the default, waits forever.
 
 ## Names
 
-`net.resolve("example.com")` returns the numeric addresses (`list<str>`, IPv4 and IPv6), or an
-empty list when the name does not resolve.
+`net.resolve("example.com")` returns the numeric addresses (`list<str>`, IPv4 and IPv6), and
+throws a `NetError` when the name does not resolve.

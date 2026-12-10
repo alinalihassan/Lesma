@@ -259,6 +259,7 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
     copy->setGenericParamTraitBounds(type->getGenericParamTraitBounds());
     copy->setVarArgs(type->isVarArgs());
     copy->setVariadic(type->isVariadic());
+    copy->setThrowsSpec(type->getThrowsSpec());
     break;
   case BaseType::TY_UNION: {
     std::vector<Type*> members;
@@ -379,6 +380,8 @@ auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
     }
     auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(fields));
     funcType->setReturnType(retType);
+    // A bare `throws` in a type is any error: there is no body to tell more.
+    funcType->setThrowsSpec(declaredThrowsSpec(node->isThrowing(), node->getThrowsType(), false));
     return cacheType(std::move(funcType));
   }
   case TokenType::TUPLE_TYPE: {
@@ -740,6 +743,13 @@ auto Typechecker::checkWithBoundTypeParameters(
   llvm::SaveAndRestore<decltype(boundTypeParameters)> const savedBound(boundTypeParameters,
                                                                        bindings);
   llvm::SaveAndRestore<std::vector<SymbolTable*>> const savedScopes(typeArgumentScopes, {});
+  // The template's check decided what its errors are and whether its `catch`es take them all.
+  llvm::SaveAndRestore<decltype(inferredThrows)> const savedInferred(inferredThrows, {});
+  llvm::SaveAndRestore<decltype(declaredThrowsChecks)> const savedDeclared(declaredThrowsChecks,
+                                                                           {});
+  llvm::SaveAndRestore<decltype(catchChecks)> const savedCatches(catchChecks, {});
+  llvm::SaveAndRestore<decltype(implementationThrowsChecks)> const savedImplementations(
+      implementationThrowsChecks, {});
   // Errors of the body are collected here: they say these types do not fit the template, which
   // only matters if the program calls the instantiation. Its warnings were the template's.
   std::vector<AnalysisDiagnostic> diagnostics;
@@ -827,6 +837,10 @@ auto Typechecker::checkLambdaInstantiation(const LambdaExpr* node,
   llvm::SaveAndRestore<bool> const savedChecking(checkingInstantiation, true);
   llvm::SaveAndRestore<const LambdaExpr*> const savedLambda(instantiatingLambda, node);
   llvm::SaveAndRestore<std::vector<SymbolTable*>> const savedScopes(typeArgumentScopes, {});
+  llvm::SaveAndRestore<decltype(inferredThrows)> const savedInferred(inferredThrows, {});
+  llvm::SaveAndRestore<decltype(declaredThrowsChecks)> const savedDeclared(declaredThrowsChecks,
+                                                                           {});
+  llvm::SaveAndRestore<decltype(catchChecks)> const savedCatches(catchChecks, {});
   std::vector<AnalysisDiagnostic> diagnostics;
   llvm::SaveAndRestore<std::vector<AnalysisDiagnostic>*> const savedDiagnostics(warningDiagnostics,
                                                                                 &diagnostics);
@@ -932,9 +946,9 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
                      llvm::SmallPtrSetImpl<Type const*>& act) {
                 return tryReuseActiveSpecializedNominalType(ty, subEnv, act);
               },
-          .onTraitExistential =
-              [this](Type* ty, const std::unordered_map<std::string, Type*>& subEnv,
-                     llvm::SmallPtrSetImpl<Type const*>& act) -> Type* {
+          .onTraitExistential = [this](Type* ty,
+                                       const std::unordered_map<std::string, Type*>& subEnv,
+                                       llvm::SmallPtrSetImpl<Type const*>& act) -> Type* {
             if (ty->getSpecializationTemplate() == nullptr) {
               return ty;
             }
@@ -955,9 +969,8 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
                              trait->second->getGenericParams(), args)
                        : ty;
           },
-          .onNominal =
-              [this](Type* ty, const std::unordered_map<std::string, Type*>& subEnv,
-                     llvm::SmallPtrSetImpl<Type const*>& act) -> Type* {
+          .onNominal = [this](Type* ty, const std::unordered_map<std::string, Type*>& subEnv,
+                              llvm::SmallPtrSetImpl<Type const*>& act) -> Type* {
             Type* nominalTemplate = templateOf(ty);
             const auto& genericParamNames = nominalTemplate->getGenericParams();
             if (!genericParamNames.empty()) {
@@ -971,7 +984,14 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
           },
           .appendPackFields =
               [this](std::vector<std::unique_ptr<Field>>& fields, Type* tuple,
-                     const std::string& packName) { appendPackParameters(fields, tuple, packName); },
+                     const std::string& packName) {
+                appendPackParameters(fields, tuple, packName);
+              },
+          .substituteThrows =
+              [](const std::shared_ptr<ThrowsSpec>& spec,
+                 const std::unordered_map<std::string, Type*>& subEnv) {
+                return substituteThrowsSpec(spec, subEnv);
+              },
       },
       active);
 }
@@ -1204,12 +1224,14 @@ auto Typechecker::inferGenericBindings(Type* pattern, Type* actual,
       bindInferredGeneric(bindings, patternFields.back()->type->getGenericName(),
                           cacheType(TypeUtils::makePackTuple(rest)), span);
       infer(pattern->getReturnType(), actual->getReturnType());
+      bindErrorParameters(pattern, actual, bindings);
       return;
     }
     for (size_t i = 0; i < patternFields.size() && i < actualFields.size(); ++i) {
       infer(patternFields[i]->type, actualFields[i]->type);
     }
     infer(pattern->getReturnType(), actual->getReturnType());
+    bindErrorParameters(pattern, actual, bindings);
   }
 }
 
@@ -1475,6 +1497,10 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
   if (to->is(BaseType::TY_ANY)) {
     return !from->is(BaseType::TY_VOID) && !isNullableType(from);
   }
+  if (from->is(BaseType::TY_FUNCTION) && to->is(BaseType::TY_FUNCTION) &&
+      !throwsFitsFunctionType(from, to)) {
+    return false;
+  }
   if (from->isEqual(to)) {
     return true;
   }
@@ -1534,7 +1560,13 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
   if (Type* toTrait = traitOf(to); toTrait != nullptr) {
     const std::string& want = toTrait->getDisplayName();
     if (Type* cls = classOf(from); cls != nullptr) {
-      return classImplementsTraitType(cls, want);
+      // A subclass implements what its base class does.
+      for (Type* c = cls; c != nullptr; c = c->getClassSuperclass()) {
+        if (classImplementsTraitType(c, want)) {
+          return true;
+        }
+      }
+      return false;
     }
     Type* fromTrait = traitOf(from);
     return fromTrait != nullptr && fromTrait->getDisplayName() == want;
@@ -1588,6 +1620,9 @@ auto Typechecker::functionTypesMatchForTraitImpl(Type* actualFn, Type* expectedF
                             return actual->type != nullptr && expected->type != nullptr &&
                                    actual->type->isEqual(expected->type);
                           })) {
+    return false;
+  }
+  if (!throwsFitsFunctionType(actualFn, expectedFn)) {
     return false;
   }
   Type* ar = actualFn->getReturnType();

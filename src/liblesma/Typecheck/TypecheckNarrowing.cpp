@@ -262,6 +262,13 @@ auto Typechecker::collectAssignedRoots(const AST* node, std::vector<Value*>& roo
     }
   } else if (const auto* block = llvm::dyn_cast<BlockExpr>(node)) {
     collectAssignedRoots(block->getBody(), roots);
+  } else if (const auto* thrown = llvm::dyn_cast<Throw>(node)) {
+    collectAssignedRoots(thrown->getValue(), roots);
+  } else if (const auto* tryExpr = llvm::dyn_cast<TryExpr>(node)) {
+    collectAssignedRoots(tryExpr->getOperand(), roots);
+    for (const CatchClause& clause : tryExpr->getClauses()) {
+      collectAssignedRoots(clause.body.get(), roots);
+    }
   } else if (const auto* lambda = llvm::dyn_cast<LambdaExpr>(node)) {
     collectAssignedRoots(lambda->getBlockBody(), roots);
   }
@@ -487,7 +494,34 @@ auto Typechecker::rhsTypeIsUnionMember(Type* unionTy, Type* rhs) -> bool {
                              [rhs](Type* m) -> bool { return m->isEqual(rhs); });
 }
 
+auto Typechecker::traitOfValueType(Type* type) -> Type* {
+  if (type != nullptr && type->is(BaseType::TY_PTR) && type->getElementType() != nullptr) {
+    type = type->getElementType();
+  }
+  return type != nullptr && type->is(BaseType::TY_TRAIT_EXISTENTIAL) ? type : nullptr;
+}
+
+auto Typechecker::classImplementsTraitOfValue(Type* traitType, Type* candidate) -> bool {
+  Type* cls = classPointeeOrSelf(candidate);
+  if (cls == nullptr || !cls->is(BaseType::TY_CLASS)) {
+    return false;
+  }
+  for (Type* base = cls; base != nullptr; base = base->getClassSuperclass()) {
+    if (classImplementsTraitType(base, traitType->getDisplayName())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 auto Typechecker::unionCanSatisfyIsCheck(Type* unionTy, Type* rhs) -> bool {
+  if (Type* trait = traitOfValueType(unionTy); trait != nullptr) {
+    return classImplementsTraitOfValue(trait, rhs);
+  }
+  if (unionTy != nullptr && unionTy->is(BaseType::TY_CLASS)) {
+    Type* sub = classPointeeOrSelf(rhs);
+    return sub != nullptr && sub->is(BaseType::TY_CLASS) && TypeUtils::isSubclassOf(sub, unionTy);
+  }
   if (rhsTypeIsUnionMember(unionTy, rhs)) {
     return true;
   }
@@ -539,6 +573,15 @@ auto Typechecker::resolveIsTestOnUnion(const IsOp* is, bool recoverFromSubjectEr
     return std::nullopt;
   }
   Type* unionTy = subject.type;
+  // A trait value is narrowed like a union whose members are the classes implementing the
+  // trait: `if e is IoError { e.path }`. Only the positive side: what is left is not a type.
+  if (unionTy != nullptr && traitOfValueType(unionTy) != nullptr) {
+    return IsTestOnUnion{std::move(*key), traitOfValueType(unionTy)};
+  }
+  // An object of a class with subclasses: `if error is NotFound { error.path }`.
+  if (Type* cls = classPointeeOrSelf(unionTy); cls != nullptr && cls->is(BaseType::TY_CLASS)) {
+    return IsTestOnUnion{std::move(*key), cls};
+  }
   if (unionTy == nullptr || !unionTy->is(BaseType::TY_UNION)) {
     return std::nullopt;
   }
@@ -890,10 +933,18 @@ auto Typechecker::visit(const IsOp* node) -> ExprResult {
     if (rhsTy != nullptr && rhsTy->is(BaseType::TY_VOID)) {
       throw TypeCheckError(node->getSpan(), "`is` cannot test `any` against void");
     }
-  } else if (lhsTy != nullptr && lhsTy->is(BaseType::TY_UNION)) {
+  } else if (lhsTy != nullptr &&
+             (lhsTy->is(BaseType::TY_UNION) || traitOfValueType(lhsTy) != nullptr)) {
+    // A trait value's class is looked up when the program runs (Codegen::emitTraitValueIsCheck).
     satisfiable = unionCanSatisfyIsCheck(lhsTy, rhsTy);
   } else if (lhsTy != nullptr && rhsTy != nullptr) {
-    satisfiable = classOf(lhsTy)->isEqual(classOf(rhsTy));
+    // The object may be of a subclass, which is known when the program runs.
+    Type* const base = classOf(lhsTy);
+    Type* const tested = classOf(rhsTy);
+    satisfiable =
+        base->isEqual(tested) ||
+        (base->is(BaseType::TY_CLASS) && tested->is(BaseType::TY_CLASS) &&
+         (TypeUtils::isSubclassOf(tested, base) || TypeUtils::isSubclassOf(base, tested)));
   }
   if (!satisfiable) {
     emitWarning(node->getSpan(), node->getOperator() == TokenType::IS ? "Type test is always false"

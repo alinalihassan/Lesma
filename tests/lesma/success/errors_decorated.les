@@ -1,0 +1,88 @@
+// Decorators on functions that throw: a decorator written with an error parameter fits
+// functions that throw and functions that cannot, and the decorated function throws what it
+// declared.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+var log: list<str> = []
+
+class Refused impl Error {
+  let who: str
+
+  func message() -> str {
+    return "refused ${self.who}"
+  }
+}
+
+func traced<A..., R, E>(f: func(A...) throws E -> R, name: str) -> func(A...) throws E -> R {
+  return func(args: A...) -> R {
+    log.push("enter ${name}")
+    let value = try f(args...)
+    log.push("leave ${name}")
+    return value
+  }
+}
+
+// Handles the error itself: what it gives back cannot throw, but still fits the declaration.
+func quiet<A...>(f: func(A...) throws -> int) -> func(A...) -> int {
+  return func(args: A...) -> int {
+    return try f(args...) catch e {
+      0 - 1
+    }
+  }
+}
+
+@traced("admit")
+func admit(who: str) throws Refused -> int {
+  if who == "mallory" {
+    throw Refused(who)
+  }
+  return who.len()
+}
+
+@traced("double")
+func double(x: int) -> int {
+  return x * 2
+}
+
+@quiet
+func risky(x: int) throws Refused -> int {
+  if x > 2 {
+    throw Refused("${x}")
+  }
+  return x
+}
+
+class Door {
+  var opened: int = 0
+
+  @traced("open")
+  func open(who: str) throws Refused {
+    if who.len() == 0 {
+      throw Refused("nobody")
+    }
+    self.opened += 1
+  }
+}
+
+func main() {
+  check((try? admit("ada")) == 3, 1)
+  let message = try admit("mallory") catch e: Refused {
+    e.who.len()
+  }
+  check(message == 7, 2)
+  // The call that threw never logged its leaving.
+  check(log == ["enter admit", "leave admit", "enter admit"], 3)
+  // A function that cannot throw, through the same decorator: no `try`.
+  check(double(4) == 8, 4)
+  check((try? risky(1)) == 1 and (try? risky(5)) == 0 - 1, 5)
+  let door = Door()
+  check(try? door.open("ada"), 6)
+  check(not (try? door.open("")), 7)
+  check(door.opened == 1, 8)
+}
+
+main()

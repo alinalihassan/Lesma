@@ -56,6 +56,15 @@ void forEachAstChild(const AST* node, Fn&& fn) {
     return one(llvm::cast<Return>(node)->getValue());
   case ASTKind::Defer:
     return one(llvm::cast<Defer>(node)->getStatement());
+  case ASTKind::Throw:
+    return one(llvm::cast<Throw>(node)->getValue());
+  case ASTKind::TryExpr:
+    one(llvm::cast<TryExpr>(node)->getOperand());
+    for (const CatchClause& clause : llvm::cast<TryExpr>(node)->getClauses()) {
+      one(clause.type.get());
+      one(clause.body.get());
+    }
+    return;
   case ASTKind::StringInterpolation:
     return each(llvm::cast<StringInterpolation>(node)->getExprs());
   case ASTKind::FuncCall:

@@ -4,10 +4,11 @@
 //   import json
 //   from json import Json
 //
-//   match json.parse("{\"owner\": {\"name\": \"Ada\"}, \"stars\": 42}") {
-//     Ok(doc) => print(doc["owner"]["name"].asStr() ?? "nobody")
-//     Err(err) => print(err)
+//   let doc = try json.parse("{\"owner\": {\"name\": \"Ada\"}, \"stars\": 42}") catch err {
+//     print(err.message())
+//     Json()
 //   }
+//   print(doc["owner"]["name"].asStr() ?? "nobody")
 //   print(Json({"name": "Ada", "tags": ["x", "y"]}))
 
 func extern __lesma_rt_json_scan(s: cstr, len: int, pos: int) -> int
@@ -26,27 +27,32 @@ func extern __lesma_rt_i64_to_chars(buf: cstr, value: int) -> int
 export type JsonValue = null | bool | int | float | str | list<JsonValue> | dict<str, JsonValue>
 
 /** Why text is not JSON, or why a value does not have the shape a class needs. */
-export class JsonError impl Display {
+export class JsonError impl Error, Display {
   /** What is wrong, e.g. "expected ',' or '}'" or "expected a string, found a number". */
-  var message: str
+  var reason: str
   /** Where in the value: `owner.name`, `tags[2]`; empty for the value itself or for the text. */
   var path: str = ""
   /** For text that is not JSON: the line and column (from 1) where it went wrong, else 0. */
   var line: int = 0
   var column: int = 0
 
-  func new(message: str) {
-    self.message = message
+  func new(reason: str) {
+    self.reason = reason
+  }
+
+  /** The reason, after the line and column or the path when there is one. */
+  func message() -> str {
+    if self.line > 0 {
+      return "line ${self.line}, column ${self.column}: ${self.reason}"
+    }
+    if self.path != "" {
+      return "${self.path}: ${self.reason}"
+    }
+    return self.reason
   }
 
   func str() -> str {
-    if self.line > 0 {
-      return "line ${self.line}, column ${self.column}: ${self.message}"
-    }
-    if self.path != "" {
-      return "${self.path}: ${self.message}"
-    }
-    return self.message
+    return self.message()
   }
 }
 
@@ -283,27 +289,24 @@ export class Json impl Display {
  * for a type with another shape (`decodeStr`, `decodeList`, ... help with the fields).
  */
 export trait JsonConvertible<T> {
-  static func fromJson(value: Json) -> Result<T, JsonError>
+  static func fromJson(value: Json) throws JsonError -> T
   func toJson() -> Json
 }
 
 /** Parses JSON text: an object, an array, or any other value. */
-export func parse(text: str) -> Result<Json, JsonError> {
+export func parse(text: str) throws JsonError -> Json {
   let parser = JsonParser(text)
   let value = parser.parseDocument()
   let error = parser.error()
   if error is not null {
-    return Result<Json, JsonError>.Err(error)
+    throw error
   }
-  return Result<Json, JsonError>.Ok(Json(value))
+  return Json(value)
 }
 
 /** Parses JSON text into a `T` (a `@derive(Json)` class, or one that implements `JsonConvertible`). */
-export func decode<T: JsonConvertible>(text: str) -> Result<T, JsonError> {
-  return match parse(text) {
-    Ok(doc) => T.fromJson(doc)
-    Err(err) => Result<T, JsonError>.Err(err)
-  }
+export func decode<T: JsonConvertible>(text: str) throws JsonError -> T {
+  return try T.fromJson(parse(text))
 }
 
 /** The JSON text of `value`; `indent` > 0 puts one value per line. */
@@ -322,45 +325,41 @@ export func encode<T: JsonConvertible>(value: T, indent: int = 0) -> str {
 }
 
 /** Reads and parses a JSON file. */
-export func readFile(path: str) -> Result<Json, JsonError> {
-  let text = file(path).text()
-  if text is str {
-    return parse(text)
-  }
-  return Result<Json, JsonError>.Err(JsonError("cannot read '${path}'"))
+export func readFile(path: str) throws JsonError -> Json {
+  return try parse(readText(path))
 }
 
 /** Reads a JSON file into a `T` (a `@derive(Json)` class, or one that implements `JsonConvertible`). */
-export func decodeFile<T: JsonConvertible>(path: str) -> Result<T, JsonError> {
+export func decodeFile<T: JsonConvertible>(path: str) throws JsonError -> T {
+  return try T.fromJson(parse(readText(path)))
+}
+
+/** Writes `value` to a file as JSON. */
+export func writeFile(path: str, value: Json, indent: int = 0) throws JsonError {
+  try writeText(path, writeJson(value.value, indent))
+}
+
+export func writeFile(path: str, value: JsonValue, indent: int = 0) throws JsonError {
+  try writeText(path, writeJson(value, indent))
+}
+
+export func writeFile<T: JsonConvertible>(path: str, value: T, indent: int = 0) throws JsonError {
+  try writeText(path, writeJson(value.toJson().value, indent))
+}
+
+func readText(path: str) throws JsonError -> str {
   let text = file(path).text()
   if text is not str {
-    return Result<T, JsonError>.Err(JsonError("cannot read '${path}'"))
+    throw JsonError("cannot read '${path}'")
   }
-  return match parse(text) {
-    Ok(doc) => T.fromJson(doc)
-    Err(err) => Result<T, JsonError>.Err(err)
-  }
+  return text
 }
 
-/** Writes `value` to a file as JSON; the error, or null once written. */
-export func writeFile(path: str, value: Json, indent: int = 0) -> JsonError? {
-  return writeText(path, writeJson(value.value, indent))
-}
-
-export func writeFile(path: str, value: JsonValue, indent: int = 0) -> JsonError? {
-  return writeText(path, writeJson(value, indent))
-}
-
-export func writeFile<T: JsonConvertible>(path: str, value: T, indent: int = 0) -> JsonError? {
-  return writeText(path, writeJson(value.toJson().value, indent))
-}
-
-func writeText(path: str, text: str) -> JsonError? {
+func writeText(path: str, text: str) throws JsonError {
   file.write(path, text)
-  if file(path).text() is str {
-    return null
+  if file(path).text() is not str {
+    throw JsonError("cannot write '${path}'")
   }
-  return JsonError("cannot write '${path}'")
 }
 
 func writeJson(value: JsonValue, indent: int) -> str {
@@ -374,74 +373,73 @@ func writeJson(value: JsonValue, indent: int) -> str {
 
 /** The error for `value` at `path`, which is not what it should be (`"a string"`). */
 export func typeError(value: Json, path: str, expected: str) -> JsonError {
-  var message = "expected ${expected}, found ${value.kind()}"
+  var reason = "expected ${expected}, found ${value.kind()}"
   if value.isMissing() {
-    message = "is missing"
+    reason = "is missing"
   }
-  let err = JsonError(message)
+  let err = JsonError(reason)
   err.path = path
   return err
 }
 
-export func decodeStr(value: Json, path: str) -> Result<str, JsonError> {
+export func decodeStr(value: Json, path: str) throws JsonError -> str {
   let v = value.value
   if v is str {
-    return Result<str, JsonError>.Ok(v)
+    return v
   }
-  return Result<str, JsonError>.Err(typeError(value, path, "a string"))
+  throw typeError(value, path, "a string")
 }
 
-export func decodeInt(value: Json, path: str) -> Result<int, JsonError> {
+export func decodeInt(value: Json, path: str) throws JsonError -> int {
   let v = value.value
   if v is int {
-    return Result<int, JsonError>.Ok(v)
+    return v
   }
-  return Result<int, JsonError>.Err(typeError(value, path, "an integer"))
+  throw typeError(value, path, "an integer")
 }
 
-export func decodeFloat(value: Json, path: str) -> Result<float, JsonError> {
+export func decodeFloat(value: Json, path: str) throws JsonError -> float {
   let v = value.value
   if v is float {
-    return Result<float, JsonError>.Ok(v)
+    return v
   }
   if v is int {
-    return Result<float, JsonError>.Ok(v as float)
+    return v as float
   }
-  return Result<float, JsonError>.Err(typeError(value, path, "a number"))
+  throw typeError(value, path, "a number")
 }
 
-export func decodeBool(value: Json, path: str) -> Result<bool, JsonError> {
+export func decodeBool(value: Json, path: str) throws JsonError -> bool {
   let v = value.value
   if v is bool {
-    return Result<bool, JsonError>.Ok(v)
+    return v
   }
-  return Result<bool, JsonError>.Err(typeError(value, path, "a boolean"))
+  throw typeError(value, path, "a boolean")
 }
 
 /** Any value (a `Json` field): only a missing one is an error. */
-export func decodeJson(value: Json, path: str) -> Result<Json, JsonError> {
+export func decodeJson(value: Json, path: str) throws JsonError -> Json {
   if value.isMissing() {
-    return Result<Json, JsonError>.Err(typeError(value, path, "a value"))
+    throw typeError(value, path, "a value")
   }
-  return Result<Json, JsonError>.Ok(Json(value.value))
+  return Json(value.value)
 }
 
 /** Any value (a `JsonValue` field): only a missing one is an error. */
-export func decodeValue(value: Json, path: str) -> Result<JsonValue, JsonError> {
+export func decodeValue(value: Json, path: str) throws JsonError -> JsonValue {
   if value.isMissing() {
-    return Result<JsonValue, JsonError>.Err(typeError(value, path, "a value"))
+    throw typeError(value, path, "a value")
   }
-  return Result<JsonValue, JsonError>.Ok(value.value)
+  return value.value
 }
 
 /** A `JsonConvertible` class, with its errors placed under `path`. */
-export func decodeObject<T: JsonConvertible>(value: Json, path: str) -> Result<T, JsonError> {
+export func decodeObject<T: JsonConvertible>(value: Json, path: str) throws JsonError -> T {
   if not value.isObject() {
-    return Result<T, JsonError>.Err(typeError(value, path, "an object"))
+    throw typeError(value, path, "an object")
   }
-  return match T.fromJson(value) {
-    Ok(decoded) => Result<T, JsonError>.Ok(decoded)
-    Err(err) => Result<T, JsonError>.Err(underPath(err, path))
+  return try T.fromJson(value) catch err: JsonError {
+    throw underPath(err, path)
   }
 }
 
@@ -449,35 +447,30 @@ export func decodeObject<T: JsonConvertible>(value: Json, path: str) -> Result<T
 export func decodeList<T>(
   value: Json,
   path: str,
-  item: func(Json, str) -> Result<T, JsonError>,
-) -> Result<list<T>, JsonError> {
+  item: func(Json, str) throws JsonError -> T,
+) throws JsonError -> list<T> {
   let v = value.value
   if v is not list<JsonValue> {
-    return Result<list<T>, JsonError>.Err(typeError(value, path, "an array"))
+    throw typeError(value, path, "an array")
   }
   var out: list<T> = []
   var i = 0
   for element in v {
-    match item(Json(element), "${path}[${i}]") {
-      Ok(x) => out.push(x)
-      Err(err) => {
-        return Result<list<T>, JsonError>.Err(err)
-      }
-    }
+    out.push(try item(Json(element), "${path}[${i}]"))
     i += 1
   }
-  return Result<list<T>, JsonError>.Ok(out)
+  return out
 }
 
 /** An object whose member values `item` decodes. */
 export func decodeDict<T>(
   value: Json,
   path: str,
-  item: func(Json, str) -> Result<T, JsonError>,
-) -> Result<dict<str, T>, JsonError> {
+  item: func(Json, str) throws JsonError -> T,
+) throws JsonError -> dict<str, T> {
   let v = value.value
   if v is not dict<str, JsonValue> {
-    return Result<dict<str, T>, JsonError>.Err(typeError(value, path, "an object"))
+    throw typeError(value, path, "an object")
   }
   var out: dict<str, T> = {}
   let keys = v.keys()
@@ -485,32 +478,22 @@ export func decodeDict<T>(
   var i = 0
   while i < keys.len() {
     let key = keys[i]
-    match item(Json(values[i]), memberPath(path, key)) {
-      Ok(x) => {
-        out[key] = x
-      }
-      Err(err) => {
-        return Result<dict<str, T>, JsonError>.Err(err)
-      }
-    }
+    out[key] = try item(Json(values[i]), memberPath(path, key))
     i += 1
   }
-  return Result<dict<str, T>, JsonError>.Ok(out)
+  return out
 }
 
 /** `null` (or a missing value) as null, anything else as `item` decodes it. */
 export func decodeOptional<T>(
   value: Json,
   path: str,
-  item: func(Json, str) -> Result<T, JsonError>,
-) -> Result<T?, JsonError> {
+  item: func(Json, str) throws JsonError -> T,
+) throws JsonError -> T? {
   if value.isNull() {
-    return Result<T?, JsonError>.Ok(null)
+    return null
   }
-  return match item(value, path) {
-    Ok(x) => Result<T?, JsonError>.Ok(x)
-    Err(err) => Result<T?, JsonError>.Err(err)
-  }
+  return try item(value, path)
 }
 
 /** The path of member `key` under `path` (`owner` + `name` is `owner.name`). */
@@ -564,43 +547,11 @@ export func encodeOptional<T>(value: T?, item: func(T) -> JsonValue) -> JsonValu
   return item(value)
 }
 
-// What `@derive(Json)` writes calls these; they are not for programs.
+// What `@derive(Json)` writes calls this; it is not for programs.
 
 /** The first argument of the constructor `@derive(Json)` adds. */
 export class __JsonFields {
   func new() {}
-}
-
-export func __failed<T>(decoded: Result<T, JsonError>) -> bool {
-  return match decoded {
-    Ok(_) => false
-    Err(_) => true
-  }
-}
-
-export func __failure<C, T>(decoded: Result<T, JsonError>) -> Result<C, JsonError> {
-  return match decoded {
-    Ok(_) => Result<C, JsonError>.Err(JsonError("no error"))
-    Err(err) => Result<C, JsonError>.Err(err)
-  }
-}
-
-export func __take<T>(decoded: Result<T, JsonError>) -> T {
-  return match decoded {
-    Ok(x) => x
-    Err(err) => {
-      print("internal error: a decoded JSON field failed: ${err}")
-      exit(70)
-    }
-  }
-}
-
-export func __success<C>(value: C) -> Result<C, JsonError> {
-  return Result<C, JsonError>.Ok(value)
-}
-
-export func __notObject<C>(value: Json) -> Result<C, JsonError> {
-  return Result<C, JsonError>.Err(typeError(value, "", "an object"))
 }
 
 func extern malloc(size: int) -> cstr

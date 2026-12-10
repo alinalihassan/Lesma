@@ -14,10 +14,7 @@ d.pushBack(1)
 if not viaAlias.contains(3) or not viaName.contains(3) or d.len() != 1 {
   exit(1)
 }
-let parsed = match j.parse("{\"a\": 1}") {
-  Ok(_) => 1
-  Err(_) => 0
-}
-if parsed != 1 {
+let parsed = try? j.parse("{\"a\": 1}")
+if parsed is null or parsed["a"].asInt() != 1 {
   exit(2)
 }

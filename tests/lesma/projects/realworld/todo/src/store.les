@@ -1,6 +1,6 @@
 import fs
 import json
-from json import Json
+from json import Json, JsonError
 
 @derive(Json)
 export class Item {
@@ -24,19 +24,17 @@ export class Store {
     if not fs.exists(self.path) {
       return null
     }
-    return match json.readFile(self.path) {
-      Err(error) => "${self.path}: ${error}"
-      Ok(entries) => {
-        // An entry that is not an item is skipped.
-        for entry in entries.asList() {
-          let item = Item.fromJson(entry).unwrap()
-          if item is not null {
-            self.items.push(item)
-          }
-        }
-        null
+    let entries = try json.readFile(self.path) catch error: JsonError {
+      return "${self.path}: ${error}"
+    }
+    // An entry that is not an item is skipped.
+    for entry in entries.asList() {
+      let item = try? Item.fromJson(entry)
+      if item is not null {
+        self.items.push(item)
       }
     }
+    return null
   }
 
   func save() -> bool {
@@ -44,7 +42,10 @@ export class Store {
     for item in self.items {
       entries.push(item.toJson().value)
     }
-    return json.writeFile(self.path, entries, 2) is null
+    try json.writeFile(self.path, entries, 2) catch error: JsonError {
+      return false
+    }
+    return true
   }
 
   func add(text: str, priority: int) -> Item {

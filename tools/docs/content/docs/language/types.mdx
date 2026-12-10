@@ -411,7 +411,7 @@ print(level as int + 100)
 
 ## Checking types with `is`
 
-`x is T` is a `bool`: whether `x` currently holds a `T`. On a union, an optional or `any` it checks the value at run time; on a plain type the answer is known when compiling. `x is not T` is its negation.
+`x is T` is a `bool`: whether `x` currently holds a `T`. On a union, an optional, `any`, a [trait](/docs/language/traits-generics) value (is this `Shape` a `Circle`?) or an object whose class has subclasses (is this `Animal` a `Dog`?) it checks the value at run time; on a plain type the answer is known when compiling. `x is not T` is its negation.
 
 ```les
 let maybe: int? = 5
