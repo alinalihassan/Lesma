@@ -75,7 +75,7 @@ Programs behave as they do natively, with these differences:
 
 | | In a WebAssembly module |
 |-|-|
-| **Browsers** | Every current browser runs the module, Safari included, and Node 20+. Its memory is 32-bit, so a program has at most 4 GB. |
+| **Browsers** | Every current browser runs the module, Safari included, and Node 20+. Its memory is 32-bit, so a program has at most 4 GB. Numbers are not: `int` is 64 bits here too, so a program computes the same values as natively. |
 | **Threads** | There is one thread. `async`, `await`, `spawn`, channels and mutexes work, but tasks take turns instead of running in parallel: a task runs when something waits for it. See [Threads and Async](/docs/guides/threads). |
 | **Files** | `file(...)` and the `fs` module work on the host's files and directories: in Node (`run.mjs`) the real disk, in a browser an in-memory store (`files` option of `runProgram`). `os.chdir` changes the program's own working directory. |
 | **Time zone** | Local times use the host's zone: Node's (`/etc/localtime`, or `TZ`), or the browser's. |
