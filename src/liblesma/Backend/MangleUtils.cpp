@@ -98,6 +98,9 @@ auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string {
   if (type->is(BaseType::TY_PTR)) {
     return "(ptr_" + getTypeMangledName(span, type->getElementType()) + ")";
   }
+  if (type->is(BaseType::TY_INOUT)) {
+    return "(inout_" + getTypeMangledName(span, type->getElementType()) + ")";
+  }
   if (type->is(BaseType::TY_FUNCTION)) {
     std::string paramStr;
     for (const auto& field : type->getFields()) {

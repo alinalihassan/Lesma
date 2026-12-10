@@ -1590,11 +1590,18 @@ auto Typechecker::declareParameterSymbols(const std::vector<Parameter*>& params,
     Type* paramType = paramTypes[firstType + i];
     auto paramSymbol =
         newStorageSymbol(param->name, paramType, ValueDeclarationKind::PARAMETER, param->nameSpan);
-    param->setResolvedSymbol(paramSymbol.get());
+    Value* const declared = paramSymbol.get();
+    param->setResolvedSymbol(declared);
     if (warnShadowing) {
       warnShadowingFromEnclosing(param->name, param->nameSpan);
     }
     scope->insertSymbol(std::move(paramSymbol));
+    if (param->inout) {
+      // What the function assigns to it is what the caller's place gets back: assigning it is
+      // using it.
+      declared->setMutable(true);
+      declared->setUsed(true);
+    }
   }
 }
 
@@ -1710,8 +1717,10 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
           "Default value type {} is not assignable to parameter type {}{}", defaultType->toString(),
           paramType->toString(), notAssignableHint(defaultType, paramType)));
     }
+    // `x: inout T`: in the body `x` is a `T`; callers see `inout T`, which only `&place` gives.
     paramTypes.push_back(paramType);
-    paramFields.push_back(parameterField(param, paramType));
+    paramFields.push_back(
+        parameterField(param, param->inout ? types.inoutOf(paramType) : paramType));
   }
   auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(paramFields));
   funcType->setReturnType(returnType);
@@ -3118,6 +3127,18 @@ auto Typechecker::visit(const UnaryOp* node) -> ExprResult {
     if (operand == nullptr) {
       throw TypeCheckError(node->getSpan(), "Address-of requires a value");
     }
+    if (node->isCallArgument()) {
+      // `f(&place)`: the call may change the place, as `place = ...` would.
+      const auto* name = llvm::dyn_cast<Literal>(node->getExpression());
+      if (!llvm::isa<DotOp, SubscriptOp>(node->getExpression()) &&
+          (name == nullptr || name->getType() != TokenType::IDENTIFIER)) {
+        throw TypeCheckError(node->getSpan(),
+                             "`&` passes a place the function may change: a variable, a field or "
+                             "an element (`&x`, `&obj.count`, `&items[i]`)");
+      }
+      checkAssignment(node->placeAssignmentNode(), node->getExpression(), node->getExpression());
+      return ExprResult::of(types.inoutOf(typeAsPtrIfClassForOverload(operand)));
+    }
     // Whatever is written through the pointer is an assignment to the variable.
     markStorageRootReassigned(node->getExpression());
     return ExprResult::of(types.pointerTo(operand));
@@ -3470,6 +3491,17 @@ auto Typechecker::visitIdentifier(const Literal* node) -> ExprResult {
   markValueRead(sym);
   noteDeprecatedUse(node->getSpan(), sym);
   Value* target = resolved != nullptr ? resolved : sym;
+  if (Type* function = target->getType();
+      target->getCategory() == ValueCategory::CALLABLE_SYMBOL && function != nullptr &&
+      function->is(BaseType::TY_FUNCTION) &&
+      llvm::any_of(function->getFields(), [](Field* field) {
+        return field->type != nullptr && field->type->is(BaseType::TY_INOUT);
+      })) {
+    throw TypeCheckError(node->getSpan(),
+                         "`{}` has an `inout` parameter, so it can only be called (`{}(&x)`), not "
+                         "used as a value",
+                         name, name);
+  }
   node->setResolvedSymbol(target);
   ExprResult out = ExprResult::fromSymbol(target);
   if (Type* narrowed = lookupUnionNarrowedType(node)) {

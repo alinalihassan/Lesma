@@ -40,6 +40,11 @@ enum class BaseType : std::uint8_t {
   TY_TUPLE,
   /** Tagged union `T1 | T2 | ...` (canonical member order). */
   TY_UNION,
+  /** `inout T` (element type `T`): an `inout` parameter's type, and what `&place` is. A call
+   *  passes the place's value and stores what the function left in its parameter back into it
+   *  (lowering: the function also returns its `inout` parameters). As a value outside such a
+   *  call, `&place` is the place's address, a raw pointer to it. */
+  TY_INOUT,
 };
 
 class Type;
@@ -458,7 +463,7 @@ public:
       return result;
     }
     std::string result = baseName();
-    if (elementType != nullptr && baseType != BaseType::TY_PTR) {
+    if (elementType != nullptr && baseType != BaseType::TY_PTR && baseType != BaseType::TY_INOUT) {
       result += "<" + elementType->toString() + ">";
     }
     if (!fields.empty() &&
@@ -585,6 +590,7 @@ private:
       return displayName == rhs->displayName;
     case BaseType::TY_PTR:
     case BaseType::TY_ARRAY:
+    case BaseType::TY_INOUT:
       return equalOrBothNull(elementType, rhs->elementType, active);
     case BaseType::TY_FUNCTION:
       // `throws` is not compared: a function that cannot throw is a value of the throwing type
@@ -644,6 +650,15 @@ private:
       return "bool";
     case BaseType::TY_PTR:
       return elementType != nullptr ? "*" + elementType->toString() : "*";
+    case BaseType::TY_INOUT: {
+      // An object is passed by pointer, which the source does not spell (`inout Doc`).
+      Type const* spelled = elementType;
+      if (spelled != nullptr && spelled->is(BaseType::TY_PTR) && spelled->elementType != nullptr &&
+          spelled->elementType->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+        spelled = spelled->elementType;
+      }
+      return spelled != nullptr ? "inout " + spelled->toString() : "inout";
+    }
     case BaseType::TY_ARRAY:
       return namedOr("list");
     case BaseType::TY_ANY:

@@ -250,6 +250,9 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
   case BaseType::TY_PTR:
     copy = types.pointerTo(materializeImportedType(type->getElementType()));
     break;
+  case BaseType::TY_INOUT:
+    copy = types.inoutOf(materializeImportedType(type->getElementType()));
+    break;
   case BaseType::TY_ARRAY:
     copy = cacheType(std::make_unique<Type>(BaseType::TY_ARRAY, nullptr,
                                             materializeImportedType(type->getElementType())));
@@ -1033,6 +1036,7 @@ auto Typechecker::typeUsesClassTypeParameter(Type* t,
     return classParamNames.contains(t->getGenericName());
   case BaseType::TY_PTR:
   case BaseType::TY_ARRAY:
+  case BaseType::TY_INOUT:
     return uses(t->getElementType());
   case BaseType::TY_FUNCTION:
   case BaseType::TY_TUPLE:
@@ -1210,7 +1214,7 @@ auto Typechecker::inferGenericBindings(Type* pattern, Type* actual,
     }
     return;
   }
-  if (pattern->isOneOf({BaseType::TY_PTR, BaseType::TY_ARRAY})) {
+  if (pattern->isOneOf({BaseType::TY_PTR, BaseType::TY_ARRAY, BaseType::TY_INOUT})) {
     infer(pattern->getElementType(), actual->getElementType());
     return;
   }
@@ -1505,6 +1509,16 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
            (to->is(BaseType::TY_UNION) && llvm::any_of(to->getUnionMembers(), [](Type* m) -> bool {
               return m != nullptr && m->is(BaseType::TY_NULL);
             }));
+  }
+  // `&place` (`inout T`) goes to an `inout T` parameter, or to a raw pointer to `T` (its address).
+  if (from->is(BaseType::TY_INOUT) || to->is(BaseType::TY_INOUT)) {
+    if (!from->is(BaseType::TY_INOUT)) {
+      return false;
+    }
+    Type* const pointee = to->is(BaseType::TY_INOUT) || to->isRawPointer() ? to->getElementType()
+                                                                             : nullptr;
+    return pointee != nullptr && (pointee->is(BaseType::TY_GENERIC) ||
+                                  pointee->isEqual(from->getElementType()));
   }
   if (from->is(BaseType::TY_GENERIC) || to->is(BaseType::TY_GENERIC)) {
     return true;
