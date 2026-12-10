@@ -81,10 +81,12 @@ print((0.0 / 0.0).isNan())
 
 | Type | Methods |
 | --- | --- |
-| `int` | `abs()`, `min(other)`, `max(other)`, `clamp(low, high)`, `sign()`, `str()`; `int.parse(text)` gives an `int?` |
-| `float` | `abs()`, `min(other)`, `max(other)`, `clamp(low, high)`, `sign()`, `floor()`, `ceil()`, `round()`, `trunc()`, `sqrt()`, `isNan()`, `isInf()`, `isFinite()`, `str()`; `float.parse(text)` gives a `float?` |
+| `int` | `abs()`, `min(other)`, `max(other)`, `clamp(low, high)`, `sign()`, `pow(n)`, `isEven()`, `isOdd()`, `isMultipleOf(n)`, `mod(n)`, `floorDiv(n)`, `bitCount()`, `bitLength()`, `str()`, `str(radix)`; static `int.parse(text)`, `int.parse(text, radix)` (an `int?`), `int.maxValue()`, `int.minValue()` |
+| `float` | `abs()`, `min(other)`, `max(other)`, `clamp(low, high)`, `sign()`, `floor()`, `ceil()`, `round()`, `round(digits)`, `trunc()`, `sqrt()`, `pow(x)`, `isNan()`, `isInf()`, `isFinite()`, `isInteger()`, `str()`, `toFixed(digits)`; static `float.parse(text)` (a `float?`), `float.infinity()`, `float.nan()` |
 | `bool` | `str()` |
 | every other number type | `str()` |
+
+`mod` and `floorDiv` round toward negative infinity, as Python's `%` and `//` do, where `%` and `/` round toward zero: `(-7).mod(3)` is 2 while `-7 % 3` is -1. `toFixed(2)` writes a float with exactly two places (`"2.50"`), and `255.str(16)` is `"ff"`.
 
 `floor()`, `ceil()`, `round()` and `trunc()` give a `float`; convert the result with `as int` when you need an integer. Each sized type has only the methods written for it: a `uint8` does not take `int`'s, so convert it with `as int` first. Every number type and `bool` is [`Display`](/docs/language/traits-generics#display), so generic code bounded by `T: Display` takes them.
 

@@ -885,8 +885,15 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
     return std::make_unique<SuperExpr>(advance()->span);
   default:
     // `int.parse(text)`: a static method of a built-in type (`extension int { static func ... }`).
-    if (checkBuiltinType(0) && check(TokenType::DOT, 1)) {
-      return parseTypePrimary();
+    if (checkBuiltinType(0)) {
+      // The formatter may put the rest of the chain on the next line (`int` then `.parse(...)`).
+      size_t next = 1;
+      while (check(TokenType::NEWLINE, next)) {
+        ++next;
+      }
+      if (check(TokenType::DOT, next)) {
+        return parseTypePrimary();
+      }
     }
     error(peek(), fmt::format("Unknown literal: {}", peek()->lexeme));
   }

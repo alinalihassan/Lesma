@@ -114,6 +114,16 @@ print(" \t\n".isSpace())
 print("".isDigit())
 ```
 
+`capitalize()` makes the first byte upper case and the rest lower case. `isUpper()` and `isLower()` say whether a string has letters and all of them are in that case, `isBlank()` whether it is empty or only whitespace, and `isAscii()` whether every byte is ASCII:
+
+```les
+print("hELLO".capitalize())
+print("NASA 2026".isUpper())
+print("hello".isLower())
+print("  ".isBlank())
+print("naïve".isAscii())
+```
+
 ## Trimming and padding
 
 `trim()` removes ASCII whitespace (spaces, tabs, line breaks) from both ends, `trimStart()` and `trimEnd()` from one end. `removePrefix` and `removeSuffix` remove a given piece if it is there:
@@ -135,6 +145,14 @@ print("7".padStart(3, "0"))
 print("Name".padEnd(8, ".") + "Ada")
 print("Age".padEnd(8, ".") + "36")
 print("=".repeat(11))
+```
+
+`trim`, `trimStart` and `trimEnd` also take the bytes to remove, and `center(width, pad)` pads both sides:
+
+```les
+print("--title--".trim("-"))
+print("0042".trimStart("0"))
+print("menu".center(10, "*"))
 ```
 
 ## Splitting, joining and replacing
@@ -168,6 +186,15 @@ print("".join(["no", "space"]))
 ```les
 print("a-b-c".replace("-", " + "))
 print("banana".replace("an", "AN"))
+```
+
+`replaceFirst(old, new)` replaces only the first match. `partition(sep)` splits at the first `sep` into the text before it, the separator and the text after it (two empty strings when there is no separator), which reads well with `let a, b, c = ...`:
+
+```les
+print("a-b-c".replaceFirst("-", "+"))
+let key, _, value = "name=Ada Lovelace".partition("=")
+print(key)
+print(value)
 ```
 
 ## Building strings
@@ -275,7 +302,13 @@ print("Zebra" < "apple")
 print(["pear", "Fig", "apple"].sorted())
 ```
 
-To compare without regard to case, compare `toLower()` versions of both strings.
+`compare(other)` gives -1, 0 or 1, which suits a sort function, and `equalsIgnoreCase(other)` compares without regard to ASCII case:
+
+```les
+print("apple".compare("banana"))
+print("Lesma".equalsIgnoreCase("LESMA"))
+print(["pear", "Fig", "apple"].sorted(func(a: str, b: str) -> bool => a.toLower().compare(b.toLower()) < 0))
+```
 
 ## Iterating
 
@@ -324,9 +357,13 @@ Build a new string with `slice` and `+` when other code may hold the old one.
 | `indexOf(sub)`, `lastIndexOf(sub)` | Position of the first or last match as `int?` |
 | `indexOf(sub, start)` | Position of the first match at `start` or after, as `int?` |
 | `count(sub)` | Number of non-overlapping matches |
-| `toUpper()`, `toLower()` | ASCII letters converted |
+| `toUpper()`, `toLower()`, `capitalize()` | ASCII letters converted; the first upper case and the rest lower |
+| `isUpper()`, `isLower()` | Whether it has letters, all in that case (ASCII) |
+| `isBlank()`, `isAscii()` | Whether it is empty or whitespace only; whether every byte is ASCII |
 | `isDigit()`, `isAlpha()`, `isAlnum()`, `isSpace()` | Whether every byte is in that ASCII class (false for "") |
 | `trim()`, `trimStart()`, `trimEnd()` | ASCII whitespace removed |
+| `trim(chars)`, `trimStart(chars)`, `trimEnd(chars)` | The bytes of `chars` removed |
+| `center(width, pad)` | Padded on both sides to `width` bytes |
 | `removePrefix(p)`, `removeSuffix(s)` | The string without that prefix or suffix, if present |
 | `padStart(width, pad)`, `padEnd(width, pad)` | Padded to `width` bytes |
 | `repeat(n)` | `n` copies joined |
@@ -335,7 +372,9 @@ Build a new string with `slice` and `+` when other code may hold the old one.
 | `split()` | The words: the pieces between runs of whitespace |
 | `lines()` | `list<str>` of the lines |
 | `sep.join(parts)` | The parts joined with `sep` between them |
-| `replace(old, new)` | Every `old` replaced by `new` |
+| `replace(old, new)`, `replaceFirst(old, new)` | Every `old`, or the first, replaced by `new` |
+| `partition(sep)` | Text before the first `sep`, `sep`, and text after it |
+| `compare(other)`, `equalsIgnoreCase(other)` | -1, 0 or 1 by byte order; equality without ASCII case |
 | `parseInt()`, `parseFloat()` | The number as `int?` or `float?`; `null` if the text is not one |
 | `toInt()`, `toFloat()` | Leading number, or 0 |
 | `byteAt(i)` | Byte at `i` as 0 to 255, or -1 |

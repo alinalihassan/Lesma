@@ -3162,7 +3162,9 @@ auto Typechecker::visit(const UnaryOp* node) -> ExprResult {
 auto Typechecker::specializePreludeCollection(const char* className,
                                               std::unordered_map<std::string, Type*> env,
                                               llvm::SMRange span) -> Type* {
-  SymbolTable* preludeScope = getOrTypecheckImport(Stdlib::preludePath());
+  // The prelude's own code (a dict literal in `list.groupBy`) finds the class in its own scope.
+  SymbolTable* preludeScope =
+      mainFileIsPrelude() ? scope : getOrTypecheckImport(Stdlib::preludePath());
   if (preludeScope == nullptr) {
     throw TypeCheckError(span, "Unable to load stdlib {} class", className);
   }

@@ -1,0 +1,28 @@
+// Methods on `int` and `float` from the prelude's extensions.
+func check(ok: bool, code: int) {
+  if not ok {
+    exit(code)
+  }
+}
+
+check(2.pow(10) == 1024 and 7.pow(0) == 1 and (-3).pow(3) == -27, 1)
+check(4.isEven() and 7.isOdd() and not 7.isEven() and (-3).isOdd(), 2)
+check(12.isMultipleOf(4) and not 12.isMultipleOf(5) and 0.isMultipleOf(0), 3)
+check((-1).mod(5) == 4 and 7.mod(3) == 1 and 7.mod(-3) == -2, 4)
+check((-7).floorDiv(2) == -4 and 7.floorDiv(2) == 3 and (-8).floorDiv(2) == -4, 5)
+check(255.bitCount() == 8 and 0.bitCount() == 0 and (-1).bitCount() == 64, 6)
+check(255.bitLength() == 8 and 256.bitLength() == 9 and 0.bitLength() == 0, 7)
+check(255.str(16) == "ff" and 5.str(2) == "101" and (-10).str(3) == "-101", 8)
+check(int.minValue().str(16) == "-8000000000000000" and 0.str(36) == "0", 9)
+check(int.maxValue() == 9223372036854775807 and int.minValue() + int.maxValue() == -1, 10)
+check(int.parse("ff", 16) == 255 and int.parse("-101", 2) == -5 and int.parse("Z", 36) == 35, 11)
+check(int.parse("12", 2) == null and int.parse("", 10) == null and int.parse("-", 10) == null, 12)
+check(int.parse("9223372036854775807", 10) == int.maxValue(), 13)
+check(int.parse("-9223372036854775808", 10) == int.minValue(), 14)
+check(int.parse("9223372036854775808", 10) == null, 15)
+
+check(2.0.pow(10.0) == 1024.0 and 3.14159.round(2) == 3.14 and 2.5.round(0) == 3.0, 20)
+check(2.5.toFixed(2) == "2.50" and 1234.5678.toFixed(1) == "1234.6" and 3.7.toFixed(0) == "4", 21)
+check((-0.125).toFixed(2) == "-0.12" or (-0.125).toFixed(2) == "-0.13", 22)
+check(3.0.isInteger() and not 3.5.isInteger() and not float.infinity().isInteger(), 23)
+check(float.infinity().isInf() and float.nan().isNan() and float.infinity() > 1e308, 24)
