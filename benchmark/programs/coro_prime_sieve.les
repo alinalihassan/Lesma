@@ -27,12 +27,12 @@ var n = 100
 if argv.len() > 0 {
   n = argv[0].parseInt() ?? 100
 }
-var out = StringBuilder()
+var out = ""
 var ch = Channel<int>(1)
 generate(ch)
 for i in range(n) {
   let prime = ch.recv() ?? 0
-  out.append("${prime}\n")
+  out += "${prime}\n"
   if i >= n - 1 {
     break
   }
@@ -40,5 +40,5 @@ for i in range(n) {
   filter(ch, next, prime)
   ch = next
 }
-print(out.str().trimEnd())
+print(out.trimEnd())
 exit(0)

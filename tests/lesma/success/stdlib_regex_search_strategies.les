@@ -32,15 +32,15 @@ func textOf(m: Match?) -> str {
 // A deterministic DNA-like text.
 func dna(length: int) -> str {
   let letters = ["a", "c", "g", "t"]
-  let out = StringBuilder()
+  var out = ""
   var state: int = 12345
   var i: int = 0
   while i < length {
     state = (state * 1103515245 + 12345) % 2147483648
-    out.append(letters[state / 65536 % 4])
+    out += letters[state / 65536 % 4]
     i += 1
   }
-  return out.str()
+  return out
 }
 
 // Non-overlapping occurrences of either word (both of length 8), leftmost first.

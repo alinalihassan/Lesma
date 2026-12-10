@@ -11,6 +11,10 @@ func extern time(timer: int) -> int
 
 func extern getpid() -> int32
 
+func extern malloc(size: int) -> *int8
+
+func extern free(ptr: cstr)
+
 func extern log(x: float) -> float
 
 func extern sqrt(x: float) -> float
@@ -175,19 +179,24 @@ export class Random {
     return picked
   }
 
-  /** Returns count random bytes. */
-  func randBytes(count: int) -> list<uint8> {
-    var out: list<uint8> = []
+  /** Returns a string of count random bytes (binary data: any byte value may appear). */
+  func randBytes(count: int) -> str {
+    if count <= 0 {
+      return ""
+    }
+    var buf: cstr = malloc(count + 1) as cstr
     var word: uint64 = 0 as uint64
     var i = 0
     while i < count {
       if i % 8 == 0 {
         word = self.nextBits()
       }
-      out.push(word as uint8)
+      __cstr_byte_set(buf, i, word as uint8)
       word = word >> 8 as uint64
       i += 1
     }
+    let out = str(buf, count)
+    free(buf)
     return out
   }
 
@@ -282,7 +291,7 @@ export func sample<T>(items: list<T>, k: int) -> list<T> {
   return generator().sample(items, k)
 }
 
-/** Returns count random bytes. */
-export func randBytes(count: int) -> list<uint8> {
+/** Returns a string of count random bytes (binary data: any byte value may appear). */
+export func randBytes(count: int) -> str {
   return generator().randBytes(count)
 }

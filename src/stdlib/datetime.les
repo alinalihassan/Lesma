@@ -119,51 +119,45 @@ func localOffsetAt(unixSeconds: int) -> int {
   return off
 }
 
-// Appends n in decimal, left-padded with zeros to width digits (a minus sign comes first).
-func appendPadded(sb: StringBuilder, n: int, width: int) {
+// n in decimal, left-padded with zeros to width digits (a minus sign comes first).
+func padded(n: int, width: int) -> str {
   if n < 0 {
-    sb.append("-")
-    sb.append("${-n}".padStart(width, "0"))
-    return
+    return "-" + "${-n}".padStart(width, "0")
   }
-  sb.append("${n}".padStart(width, "0"))
+  return "${n}".padStart(width, "0")
 }
 
-// Appends ".fff", ".ffffff" or ".fffffffff" for a nonzero nanosecond count (nothing for 0).
-func appendFraction(sb: StringBuilder, ns: int) {
+// ".fff", ".ffffff" or ".fffffffff" for a nonzero nanosecond count ("" for 0).
+func fractionText(ns: int) -> str {
   if ns == 0 {
-    return
+    return ""
   }
-  sb.append(".")
   if ns % 1000000 == 0 {
-    appendPadded(sb, ns / 1000000, 3)
-  } else if ns % 1000 == 0 {
-    appendPadded(sb, ns / 1000, 6)
-  } else {
-    appendPadded(sb, ns, 9)
+    return "." + padded(ns / 1000000, 3)
   }
+  if ns % 1000 == 0 {
+    return "." + padded(ns / 1000, 6)
+  }
+  return "." + padded(ns, 9)
 }
 
-// Appends a UTC offset as +HH:MM (or +HHMM without the colon).
-func appendOffset(sb: StringBuilder, offset: int, colon: bool) {
+// A UTC offset as +HH:MM (or +HHMM without the colon), and :SS / SS when it has seconds.
+func offsetText(offset: int, colon: bool) -> str {
   var o = offset
+  var out = "+"
   if o < 0 {
-    sb.append("-")
+    out = "-"
     o = -o
-  } else {
-    sb.append("+")
   }
-  appendPadded(sb, o / 3600, 2)
+  var separator = ""
   if colon {
-    sb.append(":")
+    separator = ":"
   }
-  appendPadded(sb, o / 60 % 60, 2)
+  out += padded(o / 3600, 2) + separator + padded(o / 60 % 60, 2)
   if o % 60 != 0 {
-    if colon {
-      sb.append(":")
-    }
-    appendPadded(sb, o % 60, 2)
+    out += separator + padded(o % 60, 2)
   }
+  return out
 }
 
 // Value of count ASCII digits at pos, or -1 when they are missing.
@@ -399,10 +393,10 @@ export class Duration impl Display {
     if self.ns == 0 {
       return "0s"
     }
-    let sb = StringBuilder()
+    var sb = ""
     var n = self.ns
     if n < 0 {
-      sb.append("-")
+      sb += "-"
       // -n overflows for the most negative value; it is clamped one nanosecond short.
       if n == -9223372036854775807 - 1 {
         n = 9223372036854775807
@@ -411,20 +405,20 @@ export class Duration impl Display {
       }
     }
     if n < 1000 {
-      sb.append("${n}ns")
-      return sb.str()
+      sb += "${n}ns"
+      return sb
     }
     if n < 1000000 {
-      sb.append("${n / 1000}")
-      Duration.appendTrimmedFraction(sb, n % 1000, 3)
-      sb.append("us")
-      return sb.str()
+      sb += "${n / 1000}"
+      sb += Duration.trimmedFraction(n % 1000, 3)
+      sb += "us"
+      return sb
     }
     if n < NANOS_PER_SECOND {
-      sb.append("${n / 1000000}")
-      Duration.appendTrimmedFraction(sb, n % 1000000, 6)
-      sb.append("ms")
-      return sb.str()
+      sb += "${n / 1000000}"
+      sb += Duration.trimmedFraction(n % 1000000, 6)
+      sb += "ms"
+      return sb
     }
     let totalSecs = n / NANOS_PER_SECOND
     let frac = n % NANOS_PER_SECOND
@@ -433,26 +427,26 @@ export class Duration impl Display {
     let m = totalSecs / 60 % 60
     let s = totalSecs % 60
     if d > 0 {
-      sb.append("${d}d")
+      sb += "${d}d"
     }
     if h > 0 {
-      sb.append("${h}h")
+      sb += "${h}h"
     }
     if m > 0 {
-      sb.append("${m}m")
+      sb += "${m}m"
     }
     if s > 0 or frac > 0 {
-      sb.append("${s}")
-      Duration.appendTrimmedFraction(sb, frac, 9)
-      sb.append("s")
+      sb += "${s}"
+      sb += Duration.trimmedFraction(frac, 9)
+      sb += "s"
     }
-    return sb.str()
+    return sb
   }
 
-  // Appends ".ddd" for value / 10^digits without trailing zeros (nothing for 0).
-  private static func appendTrimmedFraction(sb: StringBuilder, value: int, digits: int) {
+  // ".ddd" for value / 10^digits without trailing zeros ("" for 0).
+  private static func trimmedFraction(value: int, digits: int) -> str {
     if value == 0 {
-      return
+      return ""
     }
     var v = value
     var width = digits
@@ -460,9 +454,9 @@ export class Duration impl Display {
       v = v / 10
       width -= 1
     }
-    sb.append(".")
-    appendPadded(sb, v, width)
+    return "." + padded(v, width)
   }
+
 }
 
 /**
@@ -899,13 +893,13 @@ export class DateTime impl Display {
 
   /** The date as `YYYY-MM-DD`. */
   func dateFormat() -> str {
-    let sb = StringBuilder()
-    appendPadded(sb, self.yr, 4)
-    sb.append("-")
-    appendPadded(sb, self.mon, 2)
-    sb.append("-")
-    appendPadded(sb, self.dy, 2)
-    return sb.str()
+    var sb = ""
+    sb += padded(self.yr, 4)
+    sb += "-"
+    sb += padded(self.mon, 2)
+    sb += "-"
+    sb += padded(self.dy, 2)
+    return sb
   }
 
   /**
@@ -913,25 +907,25 @@ export class DateTime impl Display {
    * fraction is printed only when nonzero, with 3, 6 or 9 digits; offset 0 prints as `Z`.
    */
   func isoFormat() -> str {
-    let sb = StringBuilder()
-    appendPadded(sb, self.yr, 4)
-    sb.append("-")
-    appendPadded(sb, self.mon, 2)
-    sb.append("-")
-    appendPadded(sb, self.dy, 2)
-    sb.append("T")
-    appendPadded(sb, self.hr, 2)
-    sb.append(":")
-    appendPadded(sb, self.mn, 2)
-    sb.append(":")
-    appendPadded(sb, self.sc, 2)
-    appendFraction(sb, self.nano)
+    var sb = ""
+    sb += padded(self.yr, 4)
+    sb += "-"
+    sb += padded(self.mon, 2)
+    sb += "-"
+    sb += padded(self.dy, 2)
+    sb += "T"
+    sb += padded(self.hr, 2)
+    sb += ":"
+    sb += padded(self.mn, 2)
+    sb += ":"
+    sb += padded(self.sc, 2)
+    sb += fractionText(self.nano)
     if self.off == 0 {
-      sb.append("Z")
+      sb += "Z"
     } else {
-      appendOffset(sb, self.off, true)
+      sb += offsetText(self.off, true)
     }
-    return sb.str()
+    return sb
   }
 
   /**
@@ -945,7 +939,7 @@ export class DateTime impl Display {
    * `%%` a percent sign. Unknown directives are copied as is.
    */
   func format(pattern: str) -> str {
-    let sb = StringBuilder()
+    var sb = ""
     let n = pattern.len()
     var i = 0
     var runStart = 0
@@ -955,92 +949,92 @@ export class DateTime impl Display {
         continue
       }
       if i > runStart {
-        sb.append(pattern.slice(runStart, i))
+        sb += pattern.slice(runStart, i)
       }
       let c = pattern[i + 1]
       i += 2
       runStart = i
       if c == "Y" {
-        appendPadded(sb, self.yr, 4)
+        sb += padded(self.yr, 4)
       } else if c == "y" {
-        appendPadded(sb, floorMod(self.yr, 100), 2)
+        sb += padded(floorMod(self.yr, 100), 2)
       } else if c == "m" {
-        appendPadded(sb, self.mon, 2)
+        sb += padded(self.mon, 2)
       } else if c == "d" {
-        appendPadded(sb, self.dy, 2)
+        sb += padded(self.dy, 2)
       } else if c == "e" {
-        sb.append("${self.dy}".padStart(2, " "))
+        sb += "${self.dy}".padStart(2, " ")
       } else if c == "H" {
-        appendPadded(sb, self.hr, 2)
+        sb += padded(self.hr, 2)
       } else if c == "I" {
         var h12 = self.hr % 12
         if h12 == 0 {
           h12 = 12
         }
-        appendPadded(sb, h12, 2)
+        sb += padded(h12, 2)
       } else if c == "p" {
         if self.hr < 12 {
-          sb.append("AM")
+          sb += "AM"
         } else {
-          sb.append("PM")
+          sb += "PM"
         }
       } else if c == "M" {
-        appendPadded(sb, self.mn, 2)
+        sb += padded(self.mn, 2)
       } else if c == "S" {
-        appendPadded(sb, self.sc, 2)
+        sb += padded(self.sc, 2)
       } else if c == "f" {
-        appendPadded(sb, self.nano / 1000, 6)
+        sb += padded(self.nano / 1000, 6)
       } else if c == "L" {
-        appendPadded(sb, self.nano / 1000000, 3)
+        sb += padded(self.nano / 1000000, 3)
       } else if c == "N" {
-        appendPadded(sb, self.nano, 9)
+        sb += padded(self.nano, 9)
       } else if c == "j" {
-        appendPadded(sb, self.dayOfYear(), 3)
+        sb += padded(self.dayOfYear(), 3)
       } else if c == "a" {
-        sb.append(WEEKDAY_NAMES[self.weekday() - 1].slice(0, 3))
+        sb += WEEKDAY_NAMES[self.weekday() - 1].slice(0, 3)
       } else if c == "A" {
-        sb.append(WEEKDAY_NAMES[self.weekday() - 1])
+        sb += WEEKDAY_NAMES[self.weekday() - 1]
       } else if c == "b" or c == "h" {
-        sb.append(MONTH_NAMES[self.mon - 1].slice(0, 3))
+        sb += MONTH_NAMES[self.mon - 1].slice(0, 3)
       } else if c == "B" {
-        sb.append(MONTH_NAMES[self.mon - 1])
+        sb += MONTH_NAMES[self.mon - 1]
       } else if c == "u" {
-        sb.append("${self.weekday()}")
+        sb += "${self.weekday()}"
       } else if c == "w" {
-        sb.append("${self.weekday() % 7}")
+        sb += "${self.weekday() % 7}"
       } else if c == "z" {
-        appendOffset(sb, self.off, false)
+        sb += offsetText(self.off, false)
       } else if c == ":" and i < n and pattern[i] == "z" {
-        appendOffset(sb, self.off, true)
+        sb += offsetText(self.off, true)
         i += 1
         runStart = i
       } else if c == "Z" {
         if self.off == 0 {
-          sb.append("UTC")
+          sb += "UTC"
         } else {
-          appendOffset(sb, self.off, true)
+          sb += offsetText(self.off, true)
         }
       } else if c == "s" {
-        sb.append("${self.unixSecs}")
+        sb += "${self.unixSecs}"
       } else if c == "F" {
-        sb.append(self.dateFormat())
+        sb += self.dateFormat()
       } else if c == "T" {
-        appendPadded(sb, self.hr, 2)
-        sb.append(":")
-        appendPadded(sb, self.mn, 2)
-        sb.append(":")
-        appendPadded(sb, self.sc, 2)
+        sb += padded(self.hr, 2)
+        sb += ":"
+        sb += padded(self.mn, 2)
+        sb += ":"
+        sb += padded(self.sc, 2)
       } else if c == "%" {
-        sb.append("%")
+        sb += "%"
       } else {
-        sb.append("%")
-        sb.append(c)
+        sb += "%"
+        sb += c
       }
     }
     if n > runStart {
-      sb.append(pattern.slice(runStart, n))
+      sb += pattern.slice(runStart, n)
     }
-    return sb.str()
+    return sb
   }
 
   /** Same as `isoFormat()`. */

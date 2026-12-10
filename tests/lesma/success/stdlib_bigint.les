@@ -140,10 +140,10 @@ var t = BigInt(1)
 var k = 1
 var n = 3
 var l = 3
-var piDigits = StringBuilder()
+var piDigits = ""
 while piDigits.len() < 30 {
   if q * 4 + r - t < t * n {
-    piDigits.append("${n}")
+    piDigits += "${n}"
     let nr = (r - t * n) * 10
     n = ((q * 3 + r) * 10 / t - n * 10).toInt() ?? 0
     q = q * 10
@@ -159,4 +159,4 @@ while piDigits.len() < 30 {
     r = nr
   }
 }
-assertEq(piDigits.str(), "314159265358979323846264338327", "pidigits 30")
+assertEq(piDigits, "314159265358979323846264338327", "pidigits 30")

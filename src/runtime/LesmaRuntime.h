@@ -59,6 +59,7 @@ auto __lesma_rt_str_new(const char* bytes, int64_t len, void* destroyFn) noexcep
 auto __lesma_rt_str_concat2(const char* a, int64_t aLen, const char* b, int64_t bLen,
                             void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> void*;
+auto __lesma_rt_str_append_in_place(void* str, const void* rhsStr) noexcept -> int32_t;
 auto __lesma_rt_str_from_i64(int64_t value, void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_lit_i64(const char* lit, int64_t litLen, int64_t value,
                             void* destroyFn) noexcept -> void*;
@@ -209,6 +210,7 @@ enum class LesmaRuntimeEffect : uint8_t {
   X(__lesma_rt_crc32, Plain)                                                                       \
   X(__lesma_rt_float32_text, ModRefArgMem)                                                         \
   X(__lesma_rt_str_append_unique, Plain)                                                           \
+  X(__lesma_rt_str_append_in_place, Plain)                                                         \
   X(__lesma_rt_str_lit_i64, AllocArgRead)                                                          \
   X(__lesma_rt_str_join, Alloc)                                                                    \
   X(__lesma_rt_str_find_byte, ReadArgMem)                                                          \

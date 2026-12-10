@@ -15,30 +15,16 @@ func extern usleep(usec: int) -> int32
 func extern getppid() -> int32
 
 func respond(conn: TcpStream, status: str, headers: list<str>, body: str) throws NetError {
-  let out = StringBuilder()
-  out.append("HTTP/1.1 ").append(status).append("\r\n")
+  var out = ""
+  out += "HTTP/1.1 " + status + "\r\n"
   for h in headers {
-    out.append(h).append("\r\n")
+    out += h + "\r\n"
   }
-  out.append("Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n").append(body)
-  try conn.write(out.str())
+  out += "Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n" + body
+  try conn.write(out)
 }
 
-func sameBytes(a: list<uint8>, b: list<uint8>) -> bool {
-  if a.len() != b.len() {
-    return false
-  }
-  var i: int = 0
-  while i < a.len() {
-    if a[i] != b[i] {
-      return false
-    }
-    i += 1
-  }
-  return true
-}
-
-let BINARY: list<uint8> = [0, 1, 2, 255, 0, 65]
+let BINARY = "\0${chr(1)}${chr(2)}${chr(255)}\0A"
 
 // Handles one request; false when it was /quit.
 func handle(conn: TcpStream) throws NetError -> bool {
@@ -65,17 +51,17 @@ func handle(conn: TcpStream) throws NetError -> bool {
   let length = headers.getOr("content-length", "0").parseInt() ?? 0
   if target == "/upload" {
     // A binary body: count and sum its bytes.
-    var received: list<uint8> = []
+    var received = ""
     while received.len() < length {
-      let piece = try conn.readBytes(length - received.len())
+      let piece = try conn.read(length - received.len())
       if piece.len() == 0 {
         break
       }
-      received.extend(piece)
+      received += piece
     }
     var sum: int = 0
-    for b in received {
-      sum += b as int
+    for b in received.bytes() {
+      sum += b
     }
     let none: list<str> = []
     try respond(conn, "200 OK", none, "n=${received.len()} sum=${sum}")
@@ -85,7 +71,7 @@ func handle(conn: TcpStream) throws NetError -> bool {
   if target == "/binary" {
     try conn
       .write("HTTP/1.1 200 OK\r\nContent-Length: ${BINARY.len()}\r\nConnection: close\r\n\r\n")
-    try conn.writeBytes(BINARY)
+    try conn.write(BINARY)
     conn.close()
     return true
   }
@@ -341,23 +327,21 @@ if badUrl is not null {
   exit(25)
 }
 
-// Binary bodies: zero bytes survive in `content`, `text`, `download` and `body(bytes)`.
+// Binary bodies: zero bytes survive in `text`, `download` and `body`.
 let binary = try requests.get(base + "/binary")
-if not binary.ok()
-  or not sameBytes(binary.content, BINARY)
-  or binary.text != "\0${chr(1)}${chr(2)}${chr(255)}\0A" {
+if not binary.ok() or binary.text != BINARY {
   exit(27)
 }
 let saved = fs.join(os.tempDir(), "lesma_requests_download_${os.pid()}.bin")
 let downloaded = try requests.download(base + "/binary", saved)
-if not downloaded.ok() or downloaded.content.len() != 0 {
+if not downloaded.ok() or downloaded.text.len() != 0 {
   exit(28)
 }
-if not sameBytes(try fs.readBytes(saved), BINARY) {
+if try fs.readText(saved) != BINARY {
   exit(29)
 }
 try fs.remove(saved)
-let uploaded = try Request("POST", base + "/upload").body([0, 200, 0, 7]).send()
+let uploaded = try Request("POST", base + "/upload").body(chr(0) + chr(200) + chr(0) + chr(7)).send()
 if uploaded.text != "n=4 sum=207" {
   exit(30)
 }

@@ -29,7 +29,7 @@ func serve(server: TcpListener) throws NetError {
   large.close()
   let echo = try server.accept()
   try echo.setTimeout(10.0)
-  try echo.writeBytes(try echo.readAllBytes())
+  try echo.write(try echo.readAll())
   echo.close()
   server.close()
 }
@@ -103,20 +103,15 @@ check((try bulk.readAll()).len() == 200000, 20)
 check(try bulk.read(10) == "", 21)
 bulk.close()
 // Binary data: zero bytes and bytes above 127 survive a round trip.
-let sentBytes: list<uint8> = [0, 255, 10, 0, 128, 13, 7]
+let sent = chr(0) + chr(255) + "\n" + chr(0) + chr(128) + "\r" + chr(7)
 let stream = try net.connect("127.0.0.1", port)
-try stream.writeBytes(sentBytes)
+try stream.write(sent)
 stream.closeWrite()
-let first = try stream.readBytes(3)
-check(first.len() > 0 and first.len() <= 3 and first[0] == 0 as uint8, 28)
-var echoed = first
-echoed.extend(try stream.readAllBytes())
-check(echoed.len() == sentBytes.len(), 29)
-var i: int = 0
-while i < sentBytes.len() {
-  check(echoed[i] == sentBytes[i], 30)
-  i += 1
-}
+let first = try stream.read(3)
+check(first.len() > 0 and first.len() <= 3 and first.bytes()[0] == 0, 28)
+let echoed = first + (try stream.readAll())
+check(echoed.len() == sent.len(), 29)
+check(echoed == sent, 30)
 stream.close()
 waitpid(pid, &status, 0 as int32)
 check(status == 0, 23)

@@ -70,7 +70,7 @@ A `HEAD` request is answered by the `GET` route when there is no `HEAD` route, w
 | `query(name)`, `queries()` | decoded query parameters |
 | `header(name)`, `headers()` | headers, case-insensitive (`headers()` has lowercase names) |
 | `cookie(name)`, `cookies()` | cookies from the `Cookie` header |
-| `text()`, `bytes()` | the body |
+| `text()` | the body, its bytes as they are (binary bodies too) |
 | `json()` | the body parsed as JSON; throws a `JsonError` when it is not JSON |
 | `json<T>()` | the body decoded into a `@derive(Json)` class; throws a `JsonError` when it does not fit |
 
@@ -114,7 +114,7 @@ print(app.request("/old").status)              // 301
 | `c.html(body, status)` | `text/html` |
 | `c.json(value, status)` | JSON from a literal (`c.json({"ok": true})`), a `Json`, or a `@derive(Json)` object |
 | `c.jsonRaw(body, status)` | an already-encoded JSON string |
-| `c.body(data, status, contentType)`, `c.bytes(data, status, contentType)` | any content type |
+| `c.body(data, status, contentType)` | any content type, binary data too (`application/octet-stream` unless given) |
 | `c.redirect(location, status)` | a redirect (302 unless given) |
 | `c.notFound()` | `404 Not Found` |
 

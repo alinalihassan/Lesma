@@ -1,0 +1,82 @@
+// `s += t` appends where the string is when its variable or field holds the only reference, in
+// every build and on every target, and copies otherwise: other variables keep their text.
+class Doc {
+  var text: str = ""
+
+  func add(piece: str) {
+    self.text += piece
+  }
+}
+
+var g = "g"
+
+func touchGlobal() {
+  g += "!"
+}
+
+func suffixed(p: str) -> str {
+  var q = p
+  q += "-copy"
+  return q
+}
+
+var a = "ab"
+let alias = a
+a += "cd"
+if alias != "ab" or a != "abcd" {
+  exit(1)
+}
+// Appending a string to itself reads it before it grows.
+a += a
+if a != "abcdabcd" {
+  exit(2)
+}
+a += a.slice(2, 4)
+if a != "abcdabcdcd" {
+  exit(3)
+}
+// Many appends: linear, and right.
+var big = ""
+for i in range(20000) {
+  big += "${i % 10}"
+}
+if big.len() != 20000 or big.slice(0, 5) != "01234" or big.slice(-3) != "789" {
+  exit(4)
+}
+let d = Doc()
+d.add("one")
+let snapshot = d.text
+d.add("two")
+if d.text != "onetwo" or snapshot != "one" {
+  exit(5)
+}
+touchGlobal()
+touchGlobal()
+if g != "g!!" {
+  exit(6)
+}
+let original = "keep"
+if suffixed(original) != "keep-copy" or original != "keep" {
+  exit(7)
+}
+var names = ["a", "b"]
+names[0] += "z"
+if names[0] != "az" or names[1] != "b" {
+  exit(8)
+}
+// A literal's bytes move out of its block on the first append; zero bytes stay.
+var zeros = "\0"
+zeros += "\0a"
+if zeros.len() != 3 or zeros.bytes()[2] != 97 {
+  exit(9)
+}
+// A loop that keeps each step's string sees each step's text.
+var steps: list<str> = []
+var s = ""
+for c in "xyz" {
+  s += c
+  steps.push(s)
+}
+if steps[0] != "x" or steps[1] != "xy" or steps[2] != "xyz" {
+  exit(10)
+}

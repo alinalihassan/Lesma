@@ -597,8 +597,8 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
     // `null == null`, `x == null` for a nullable `x`, and a raw pointer against an address.
     if (equality && ((leftNull && (rightNull || isNullableType(rightTy))) ||
                      (rightNull && isNullableType(leftTy)) ||
-                     (leftTy->is(BaseType::TY_PTR) && rightTy->is(BaseType::TY_INT)) ||
-                     (leftTy->is(BaseType::TY_INT) && rightTy->is(BaseType::TY_PTR)))) {
+                     (leftTy->isRawPointer() && rightTy->is(BaseType::TY_INT)) ||
+                     (leftTy->is(BaseType::TY_INT) && rightTy->isRawPointer()))) {
       return types.primitive(BaseType::TY_BOOL);
     }
     if (equality) {
@@ -630,18 +630,17 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
         }
       }
     }
-    if (leftTy->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS}) ||
-        rightTy->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS})) {
+    if (classPointeeOrSelf(leftTy)->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS}) ||
+        classPointeeOrSelf(rightTy)->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS})) {
       // A call's class result is `*C`, a variable's `C`: the same class (`xs == f()`).
       if (classPointeeOrSelf(leftTy) != classPointeeOrSelf(rightTy)) {
-        // `for c in "abc"` yields bytes: `c == "a"` compares a uint8 with a str.
+        // `b == "a"` with `b` a byte (`s.bytes()[i]`, `s.byteAt(i)`): a number and a str.
         bool const byteAndStr = (leftTy->is(BaseType::TY_INT) && isStdStrClassType(rightTy)) ||
                                 (rightTy->is(BaseType::TY_INT) && isStdStrClassType(leftTy));
         if (byteAndStr) {
           throw TypeCheckError(span,
-                               "Cannot compare {} with {}: iterating a str yields its bytes, so "
-                               "compare with a byte (`ord(\"a\")`, `s.byteAt(0)`) or use "
-                               "`s.charAt(i)` to get a str",
+                               "Cannot compare {} with {}: a byte is a number (`s.bytes()[i]`, "
+                               "`ord(\"a\")`) and a character a str (`s[i]`, `for c in s`)",
                                leftTy->toString(), rightTy->toString());
         }
         throw TypeCheckError(span,

@@ -33,7 +33,7 @@ var n = 27
 if argv.len() > 0 {
   n = argv[0].parseInt() ?? 27
 }
-var out = StringBuilder()
+var out = ""
 var line = ""
 var k = 0
 for i in range(1, n + 1) {
@@ -47,12 +47,12 @@ for i in range(1, n + 1) {
   }
   line = line + "${d}"
   if line.len() == 10 {
-    out.append("${line}\t:${i}\n")
+    out += "${line}\t:${i}\n"
     line = ""
   }
   eliminateDigit(d)
 }
 if line.len() > 0 {
-  out.append("${line.padEnd(10, " ")}\t:${n}\n")
+  out += "${line.padEnd(10, " ")}\t:${n}\n"
 }
-print(out.str().trimEnd())
+print(out.trimEnd())

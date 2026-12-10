@@ -11,8 +11,8 @@ for code in [72, 105] {
 if word != "Hi" {
   exit(2)
 }
-let sb = StringBuilder()
-sb.append(str.fromByte(122))
-if sb.str() != "z" {
+var sb = ""
+sb += str.fromByte(122)
+if sb != "z" {
   exit(3)
 }

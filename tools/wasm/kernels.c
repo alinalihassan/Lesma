@@ -161,3 +161,64 @@ void __lesma_rt_swiss_init(struct Buffer* control, struct Buffer* slots, int64_t
   }
   slots->length = capacity;
 }
+
+// A `str`'s ARC header and fields, as the compiler lays them out for wasm32.
+struct ArcHeader {
+  int64_t refCount;
+  void (*destroyFn)(void*);
+};
+
+struct Str {
+  void* vtable;
+  char* storage;
+  int64_t length;
+};
+
+size_t malloc_usable_size(void* block);
+
+// `s += t` and `s.append(t)` where `s`'s place holds the only reference: appends `t` where `s`
+// is and returns 1, else 0 (the caller then stores `s + t`). The native runtime's
+// `__lesma_rt_str_append_in_place`, for wasm, where every string is an object of the `str`
+// class: a literal's bytes sit right after the object, any other string's in a buffer of its
+// own, which the class's destroy function frees.
+int32_t __lesma_rt_str_append_in_place(void* str, const void* rhsStr) {
+  struct ArcHeader* hdr = (struct ArcHeader*) ((char*) str - sizeof(struct ArcHeader));
+  if (hdr->refCount != 1) {
+    return 0;
+  }
+  struct Str* s = (struct Str*) str;
+  const struct Str* rhs = (const struct Str*) rhsStr;
+  const size_t aLen = s->length > 0 ? (size_t) s->length : 0U;
+  const size_t bLen = rhs->length > 0 ? (size_t) rhs->length : 0U;
+  if (bLen == 0U) {
+    return 1;
+  }
+  const size_t needed = aLen + bLen + 1U;
+  // `s += s`: the appended bytes may be this string's own.
+  const char* b = rhs->storage;
+  const bool inside = b >= s->storage && b <= s->storage + aLen;
+  const size_t bOffset = inside ? (size_t) (b - s->storage) : 0U;
+  if (s->storage == (char*) str + sizeof(struct Str)) {
+    size_t capacity = needed * 2U;
+    capacity = capacity < 64U ? 64U : capacity;
+    char* buffer = malloc(capacity);
+    memcpy(buffer, s->storage, aLen);
+    if (inside) {
+      b = buffer + bOffset;
+    }
+    s->storage = buffer;
+  } else {
+    const size_t capacity = malloc_usable_size(s->storage);
+    if (needed > capacity) {
+      const size_t grown = capacity * 2U;
+      s->storage = realloc(s->storage, needed > grown ? needed : grown);
+      if (inside) {
+        b = s->storage + bOffset;
+      }
+    }
+  }
+  memcpy(s->storage + aLen, b, bLen);
+  s->length = (int64_t) (aLen + bLen);
+  s->storage[aLen + bLen] = '\0';
+  return 1;
+}

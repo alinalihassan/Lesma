@@ -45,15 +45,15 @@ func countCheck() {
 // between SOH "lesma-test" and RS, each after a US. Whatever the test printed before goes first.
 func emit(fields: list<str>) {
   fflush(0 as *int8)
-  let text = StringBuilder()
-  text.append(chr(1))
-  text.append("lesma-test")
+  var text = ""
+  text += chr(1)
+  text += "lesma-test"
   for field in fields {
-    text.append(chr(31))
-    text.append(field)
+    text += chr(31)
+    text += field
   }
-  text.append(chr(30))
-  let event = text.str()
+  text += chr(30)
+  let event = text
   dprintf(1, "%s", event.cstr())
 }
 

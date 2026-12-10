@@ -115,8 +115,9 @@ if top is not null {
 ```les
 import random
 
-let bytes = random.randBytes(4) // list<uint8>
+let bytes = random.randBytes(4) // a str of 4 random bytes
 print(bytes.len())
+print(bytes.bytes()[0] < 256)
 ```
 
 <Callout type="warn">

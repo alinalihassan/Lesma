@@ -1256,18 +1256,18 @@ export class Regex impl Display {
   // the saves of group starts.
   private func literalPrefix() -> str {
     let count = self.code.len() >> 2
-    let out = StringBuilder()
+    var out = ""
     var pc: int = 0
     while pc < count {
       let op = self.code[pc * 4]
       if op == 1 {
-        out.append(chr(self.code[pc * 4 + 1]))
+        out += chr(self.code[pc * 4 + 1])
       } else if op != 8 {
         break
       }
       pc += 1
     }
-    return out.str()
+    return out
   }
 
   // True when every path from the start reaches \A before consuming input.
@@ -1695,7 +1695,7 @@ export class Regex impl Display {
   func replace(text: str, f: func(Match) -> str, limit: int = -1) -> str {
     let cs = text.cstr()
     let n = text.len()
-    let out = StringBuilder()
+    var out = ""
     var last: int = 0
     var pos: int = 0
     var done: int = 0
@@ -1708,9 +1708,9 @@ export class Regex impl Display {
       pos = self.resumeAfter(cs, n)
       let m = Match(text, self.caps.copy(), self.names)
       if s > last {
-        out.append(rxSlice(cs, last, s))
+        out += rxSlice(cs, last, s)
       }
-      out.append(f(m))
+      out += f(m)
       last = e
       done += 1
     }
@@ -1718,9 +1718,9 @@ export class Regex impl Display {
       return text
     }
     if last < n {
-      out.append(rxSlice(cs, last, n))
+      out += rxSlice(cs, last, n)
     }
-    return out.str()
+    return out
   }
 
   // replace(text, replacement, limit) in one call to the runtime: the template goes as its
@@ -1735,7 +1735,7 @@ export class Regex impl Display {
     var parts: list<int> = [-1, 0, replacement.len()]
     if replacement.indexOf("\$") is not null {
       let template = self.parseTemplate(replacement)
-      let joined = StringBuilder()
+      var joined = ""
       parts = []
       var j: int = 0
       while j < template.groups.len() {
@@ -1743,7 +1743,7 @@ export class Regex impl Display {
         parts.push(g)
         if g < 0 {
           parts.push(joined.len())
-          joined.append(template.texts[j])
+          joined += template.texts[j]
           parts.push(joined.len())
         } else {
           parts.push(0)
@@ -1751,7 +1751,7 @@ export class Regex impl Display {
         }
         j += 1
       }
-      literal = joined.str()
+      literal = joined
     }
     return __regex_rt_replace(
       self.native,
@@ -1826,18 +1826,18 @@ export class Regex impl Display {
   }
 
   private static func expandTemplate(template: RegexTemplate, m: Match) -> str {
-    let out = StringBuilder()
+    var out = ""
     var j: int = 0
     while j < template.groups.len() {
       let g = template.groups[j]
       if g < 0 {
-        out.append(template.texts[j])
+        out += template.texts[j]
       } else {
-        out.append(m.group(g) ?? "")
+        out += m.group(g) ?? ""
       }
       j += 1
     }
-    return out.str()
+    return out
   }
 
   /**
@@ -1926,16 +1926,16 @@ export func compile(pattern: str, flags: str = "") throws RegexError -> Regex {
 export func escape(text: str) -> str {
   let cs = text.cstr()
   let n = text.len()
-  let out = StringBuilder()
+  var out = ""
   var last: int = 0
   var j: int = 0
   while j < n {
     let b = rxByte(cs, j)
     if rxIsMeta(b) {
       if j > last {
-        out.append(rxSlice(cs, last, j))
+        out += rxSlice(cs, last, j)
       }
-      out.append("\\")
+      out += "\\"
       last = j
     }
     j += 1
@@ -1943,8 +1943,8 @@ export func escape(text: str) -> str {
   if last == 0 {
     return text
   }
-  out.append(rxSlice(cs, last, n))
-  return out.str()
+  out += rxSlice(cs, last, n)
+  return out
 }
 
 var regexCache: dict<str, Regex> = {}

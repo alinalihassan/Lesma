@@ -25,10 +25,8 @@ wait forever.
 A **`TcpStream`** has `write(text)`, `read(maxBytes)` (`""` at the end of the stream),
 `readLine()` (without the line ending, `null` at the end), `readAll()`, `setTimeout(seconds)`,
 `closeWrite()`, `peerAddress()` and `close()`. There is no `writeLine`: text protocols such as
-HTTP end lines with `"\r\n"`, so write `conn.write(line + "\r\n")`. Text keeps every byte, 0
-bytes included; to work with bytes one by one, use `writeBytes(bytes)`, `readBytes(maxBytes)` and
-`readAllBytes()`, with `list<uint8>` bytes. They mix freely with `readLine`, whose read-ahead keeps
-every byte.
+HTTP end lines with `"\r\n"`, so write `conn.write(line + "\r\n")`. A `str` keeps every byte, 0
+bytes included, so the same methods carry binary data; `s.bytes()` reads its bytes as numbers.
 
 ## Errors
 

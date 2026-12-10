@@ -1,9 +1,10 @@
-// Nested `for … in` over the same `str` value: each loop walks UTF-8 code units (uint8), like `string_for_in.les`.
+// Nested `for … in` over the same `str` value: each loop walks its bytes (`s.bytes()`), like
+// `string_for_in.les`.
 func nestedSameString(s: str) -> (int, int) {
   var count: int = 0
   var sum: int = 0
-  for c in s {
-    for d in s {
+  for c in s.bytes() {
+    for d in s.bytes() {
       count = count + 1
       sum = sum + c + d
     }
@@ -25,7 +26,7 @@ for x in "α" {
     countLit = countLit + 1
   }
 }
-// "α" is two UTF-8 bytes → 2×2 = 4
+// "α" is two UTF-8 bytes, so two one-byte strings: 2×2 = 4
 if countLit != 4 {
   exit(1)
 }

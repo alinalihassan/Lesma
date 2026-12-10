@@ -81,18 +81,18 @@ check(fails(func() => try fs.remove(root)), 28)
 
 // Binary files: zero bytes and bytes above 127 survive a round trip.
 let blob = fs.join(os.tempDir(), "lesma_fs_bytes_${os.pid()}.bin")
-let written: list<uint8> = [0, 255, 10, 0, 128, 7, 1]
-try fs.writeBytes(blob, written)
-check(try fs.size(blob) == 7, 30)
-let back = try fs.readBytes(blob)
-check(back.len() == written.len(), 31)
-var k: int = 0
-while k < written.len() {
-  check(back[k] == written[k], 32)
-  k += 1
+var written = ""
+for b in [0, 255, 10, 0, 128, 7, 1] {
+  written += chr(b)
 }
+try fs.writeText(blob, written)
+check(try fs.size(blob) == 7, 30)
+let back = try fs.readText(blob)
+check(back.len() == written.len(), 31)
+check(back == written, 32)
+check(back.bytes()[1] == 255 and back.bytes()[3] == 0, 32)
 try fs.remove(blob)
-check((try? fs.readBytes(blob)) is null, 33)
+check((try? fs.readText(blob)) is null, 33)
 
 // Text larger than one read keeps every byte.
 let big = fs.join(os.tempDir(), "lesma_fs_big_${os.pid()}.txt")

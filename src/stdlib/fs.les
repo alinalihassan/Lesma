@@ -144,7 +144,7 @@ export func isFile(path: str) -> bool {
 }
 
 /**
- * Reads a whole file as text.
+ * Reads a whole file. The string holds the file's bytes as they are, so binary files read too.
  *
  * @throws IoError If the file does not exist, is a directory or cannot be read.
  */
@@ -192,75 +192,6 @@ export func readLines(path: str) throws IoError -> list<str> {
   return (try readText(path)).lines()
 }
 
-/**
- * Reads a whole file as a list of bytes (`readText` has the same bytes as a `str`).
- *
- * @throws IoError If the file cannot be read.
- */
-export func readBytes(path: str) throws IoError -> list<uint8> {
-  if isDir(path) {
-    throw errorWithCode("read", path, isDirectoryCode())
-  }
-  let stream = fopen(path.cstr(), "rb")
-  if stream as int == 0 {
-    throw lastError("read", path)
-  }
-  var bytes: list<uint8> = []
-  let chunk = malloc(65536)
-  while true {
-    let got = fread(chunk as cstr, 1, 65536, stream)
-    if got <= 0 {
-      break
-    }
-    let base = chunk as int
-    var i: int = 0
-    while i < got {
-      bytes.push(*((base + i) as *uint8))
-      i += 1
-    }
-  }
-  free(chunk)
-  if ferror(stream) != 0 as int32 {
-    let error = lastError("read", path)
-    fclose(stream)
-    throw error
-  }
-  fclose(stream)
-  return bytes
-}
-
-/**
- * Writes bytes to a file, replacing what was there (the file is created if needed).
- *
- * @throws IoError If the file cannot be written.
- */
-export func writeBytes(path: str, bytes: list<uint8>) throws IoError {
-  let stream = fopen(path.cstr(), "wb")
-  if stream as int == 0 {
-    throw lastError("write", path)
-  }
-  let n = bytes.len()
-  if n > 0 {
-    let buffer = malloc(n)
-    let base = buffer as int
-    var i: int = 0
-    while i < n {
-      *((base + i) as *uint8) = bytes[i]
-      i += 1
-    }
-    let written = fwrite(buffer as cstr, 1, n, stream)
-    free(buffer)
-    if written != n {
-      let error = lastError("write", path)
-      fclose(stream)
-      throw error
-    }
-  }
-  if fclose(stream) != 0 as int32 {
-    throw lastError("write", path)
-  }
-}
-
 func writeWithMode(path: str, text: str, mode: str, operation: str) throws IoError {
   let stream = fopen(path.cstr(), mode.cstr())
   if stream as int == 0 {
@@ -278,7 +209,8 @@ func writeWithMode(path: str, text: str, mode: str, operation: str) throws IoErr
 }
 
 /**
- * Writes text to a file, replacing what was there (the file is created if needed).
+ * Writes text to a file, replacing what was there (the file is created if needed). The string's
+ * bytes are written as they are, so binary data writes too.
  *
  * @throws IoError If the file cannot be written.
  */

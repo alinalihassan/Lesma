@@ -1,8 +1,28 @@
-// str implements Iterable<uint8> (byte / UTF-8 code unit).
-var sum: int = 0
+// `for c in s` visits the one-byte strings s[0], s[1], ...; `s.bytes()` visits the bytes as ints.
+var joined = ""
 for c in "ab" {
-  sum = sum + c
+  joined += c + "."
+}
+if joined != "a.b." {
+  exit(1)
+}
+var sum: int = 0
+for b in "ab".bytes() {
+  sum = sum + b
 }
 if sum != 195 {
-  exit(1)
+  exit(2)
+}
+let bytes = "héllo".bytes()
+if bytes.len() != 6 or bytes[0] != 104 or bytes[1] != 0xc3 or bytes[2] != 0xa9 {
+  exit(3)
+}
+// A string's one-byte pieces put back together are the string, 0 bytes and all.
+let raw = "a\0" + chr(255)
+var again = ""
+for c in raw {
+  again += c
+}
+if again != raw {
+  exit(4)
 }
