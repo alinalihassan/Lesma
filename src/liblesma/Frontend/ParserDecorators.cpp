@@ -288,7 +288,7 @@ auto Parser::noteEntryPoint(const Statement* statement) -> void {
     error(entryPointSpan, "`@main` is for a function at the top level of the program");
   }
   if (entryPointCall != nullptr) {
-    error(entryPointSpan, "A program has one `@main` function");
+    error(entryPointSpan, "A program may have only one `@main` function");
   }
   // run()            the program's exit code is its result (an int), or 0
   // run().join()     for an async one, as a top-level `await run()`

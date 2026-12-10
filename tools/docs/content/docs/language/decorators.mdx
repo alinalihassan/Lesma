@@ -335,7 +335,7 @@ async func run() -> int {
 }
 ```
 
-A program has one `@main` function, in the file it starts from: an imported module cannot have one. It takes no parameters (the program's arguments are `args()`), is not generic, and returns an `int` or nothing. It may be declared `throws`: an [error](/docs/language/errors) that leaves it stops the program with the error's message and exit code 1.
+A program may have only one `@main` function, in the file it starts from: an imported module cannot have one. It takes no parameters (the program's arguments are `args()`), is not generic, and returns an `int` or nothing. It may be declared `throws`: an [error](/docs/language/errors) that leaves it stops the program with the error's message and exit code 1.
 
 ## Rules
 

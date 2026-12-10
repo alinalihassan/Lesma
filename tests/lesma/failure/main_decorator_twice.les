@@ -1,4 +1,4 @@
-// A program has one `@main` function.
+// A program may have only one `@main` function.
 @main
 func first() {}
 
