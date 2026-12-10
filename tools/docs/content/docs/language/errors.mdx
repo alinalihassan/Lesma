@@ -21,7 +21,7 @@ class ParseError impl Error {
   }
 }
 
-func parseDigit(text: str) throws ParseError -> int {
+func parseDigit(text: str) throws -> int {
   if text.len() != 1 or not text.isDigit() {
     throw ParseError(text)
   }
@@ -31,8 +31,10 @@ func parseDigit(text: str) throws ParseError -> int {
 print(try parseDigit("7"))
 ```
 
-`throws` goes between the parameters and the result. After it you may list the error classes the
-function throws, separated by `|` (`throws ParseError | IoError`).
+`throws` goes between the parameters and the result. You don't say which errors: the compiler works
+them out from the body, the functions it calls included, so it knows `parseDigit` throws a
+`ParseError`. Everything below relies on that: `catch` clauses are checked against it, and a
+function that passes errors on throws what it calls.
 
 ## Passing errors on with `try`
 
@@ -69,10 +71,13 @@ One `try` covers the whole expression to its right, so `try f(g(), h())` is enou
 can throw. A call that can throw and is not inside a `try` is a compile error: you can always see
 where a function may leave early.
 
-`report` and `average` are declared with a bare `throws`. The compiler works out which errors such
-a function lets out from its body, the functions it calls included. Write the list yourself when
-you want it checked: a function declared `throws Empty` that lets out any other error does not
-compile.
+### Writing the errors down
+
+When the errors should be part of a function's signature, for readers or because other code relies
+on them, list them after `throws`, separated by `|`:
+`func average(values: list<float>) throws Empty -> float`, or `throws ParseError | IoError`. The
+compiler then checks the body against the list: a function declared `throws Empty` that lets out
+any other error does not compile.
 
 ## Handling errors with `catch`
 
@@ -208,13 +213,13 @@ class Invalid impl Error {
   }
 }
 
-func checkName(name: str) throws Invalid {
+func checkName(name: str) throws {
   if name.len() == 0 {
     throw Invalid("name")
   }
 }
 
-func checkAge(age: int) throws Invalid {
+func checkAge(age: int) throws {
   if age < 0 {
     throw Invalid("age")
   }
@@ -240,7 +245,7 @@ class Negative impl Error {
   }
 }
 
-func root(x: float) throws Negative -> float {
+func root(x: float) throws -> float {
   if x < 0.0 {
     throw Negative()
   }
@@ -273,7 +278,7 @@ class ConfigError impl Error {
   }
 }
 
-func loadConfig() throws ConfigError -> str {
+func loadConfig() throws -> str {
   throw ConfigError()
 }
 
@@ -347,7 +352,7 @@ class Odd impl Error {
   }
 }
 
-func half(n: int) throws Odd -> int {
+func half(n: int) throws -> int {
   if n % 2 != 0 {
     throw Odd(n)
   }
@@ -393,7 +398,7 @@ class Address {
   let host: str
   let port: int
 
-  func new(host: str, port: int) throws InvalidPort {
+  func new(host: str, port: int) throws {
     self.host = host
     if port < 1 or port > 65535 {
       throw InvalidPort(port)
@@ -421,7 +426,7 @@ class Ratio {
   let top: int
   let bottom: int
 
-  func operator /(other: Ratio) throws DivisionByZero -> Ratio {
+  func operator /(other: Ratio) throws -> Ratio {
     if other.top == 0 {
       throw DivisionByZero()
     }
@@ -452,7 +457,7 @@ class Shelf {
     return self.books[index]
   }
 
-  func operator []=(index: int, title: str) throws Full {
+  func operator []=(index: int, title: str) throws {
     if index >= 2 {
       throw Full()
     }
@@ -513,7 +518,7 @@ class Refused impl Error {
   }
 }
 
-async func connect(port: int) throws Refused -> int {
+async func connect(port: int) throws -> int {
   if port < 1024 {
     throw Refused()
   }

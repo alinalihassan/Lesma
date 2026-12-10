@@ -317,7 +317,7 @@ class BadPort impl Error {
   }
 }
 
-func parsePort(text: str) throws BadPort -> int {
+func parsePort(text: str) throws -> int {
   let n = text.parseInt()
   if n is null or n < 1 or n > 65535 {
     throw BadPort(text)

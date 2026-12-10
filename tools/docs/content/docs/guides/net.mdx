@@ -54,9 +54,9 @@ try {
 
 ```les nocheck
 import net
-from net import TcpListener, NetError
+from net import TcpListener
 
-func serve(listener: TcpListener) throws NetError {
+func serve(listener: TcpListener) throws {
     print("listening on ${listener.port()}")
     while true {
         let conn = try listener.accept()

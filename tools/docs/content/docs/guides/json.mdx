@@ -135,7 +135,7 @@ class Point impl JsonConvertible<Point> {
     self.y = y
   }
 
-  static func fromJson(value: Json) throws JsonError -> Point {
+  static func fromJson(value: Json) throws -> Point {
     let x = value[0].asInt()
     let y = value[1].asInt()
     if x is null or y is null {
