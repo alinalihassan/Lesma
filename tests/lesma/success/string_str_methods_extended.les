@@ -46,25 +46,25 @@ if not " \t\n".isSpace() or " a".isSpace() {
 if not ("apple" < "banana") or "b" < "a" or not ("a" <= "a") or not ("b" >= "a") or "a" > "b" {
   exit(15)
 }
-let sb = StringBuilder()
-sb.append("a").append("b")
-sb.appendLine("c")
-if sb.str() != "abc\n" or sb.len() != 4 {
+var sb = ""
+sb += "a" + "b"
+sb += "c" + "\n"
+if sb != "abc\n" or sb.len() != 4 {
   exit(16)
 }
-sb.append("d")
-if sb.str() != "abc\nd" {
+sb += "d"
+if sb != "abc\nd" {
   exit(17)
 }
-sb.clear()
-if not sb.isEmpty() or sb.str() != "" {
+sb = ""
+if not sb.isEmpty() or sb != "" {
   exit(18)
 }
 var i = 0
 while i < 10000 {
-  sb.append("x")
+  sb += "x"
   i += 1
 }
-if sb.str().len() != 10000 {
+if sb.len() != 10000 {
   exit(19)
 }

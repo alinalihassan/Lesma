@@ -10,13 +10,13 @@ func check(got: str, want: str, code: int) {
 }
 
 // RFC 4231 test case 4 key: bytes 0x01..0x19.
-var key4Builder = StringBuilder()
+var key4Builder = ""
 var i = 1
 while i <= 25 {
-  key4Builder.append(chr(i))
+  key4Builder += chr(i)
   i += 1
 }
-let key4 = key4Builder.str()
+let key4 = key4Builder
 
 check(
   hash.hmacSha256(chr(11).repeat(20), "Hi There"),

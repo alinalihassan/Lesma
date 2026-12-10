@@ -802,7 +802,8 @@ auto SymbolTable::lookup(const std::string& name) -> Value* {
   Value* fallback = nullptr;
   for (Value* const v : symbolsNamed(name)) {
     // A method is reached through its type or a value of it, never by its bare name: `area` is
-    // not `Shape.area`, and a lowered `StringBuilder.str` must not hide the type `str`.
+    // not `Shape.area`, and a lowered `Doc.str` (a `Display` class's) must not hide the type
+    // `str`.
     if (!SymbolTable::isReachableByBareName(v)) {
       continue;
     }

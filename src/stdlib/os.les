@@ -368,17 +368,17 @@ export func run(command: str) -> ProcessResult {
   if (stream as int) == 0 {
     return ProcessResult(-1, "")
   }
-  let out = StringBuilder()
+  var out = ""
   var buf: cstr = calloc(4097, 1) as cstr
   while true {
     let got = fread(buf, 1, 4096, stream)
     if got <= 0 {
       break
     }
-    out.append(str(buf, got))
+    out += str(buf, got)
   }
   free(buf as *int8)
-  return ProcessResult(exitCode(pclose(stream)), out.str())
+  return ProcessResult(exitCode(pclose(stream)), out)
 }
 
 /**

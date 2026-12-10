@@ -284,18 +284,18 @@ export class list<T> impl Iterable<T> {
    * written that way has no text (calling this is a compile error).
    */
   func str() -> str {
-    let out = StringBuilder()
-    out.append("[")
+    var out = ""
+    out += "["
     var i = 0
     while i < self.len() {
       if i > 0 {
-        out.append(", ")
+        out += ", "
       }
-      out.append(__display_element(self[i]))
+      out += __display_element(self[i])
       i += 1
     }
-    out.append("]")
-    return out.str()
+    out += "]"
+    return out
   }
   func operator []=(index: int, value: T) {
     __buffer_set(self.storage, index, value)
@@ -1220,25 +1220,25 @@ export class dict<K, V> impl Iterable<K> {
    * written that way has no text (calling this is a compile error).
    */
   func str() -> str {
-    let out = StringBuilder()
-    out.append("{")
+    var out = ""
+    out += "{"
     let n = __buffer_len(self.keyBuf)
     var first = true
     var i = 0
     while i < n {
       if self.present(i) {
         if not first {
-          out.append(", ")
+          out += ", "
         }
         first = false
-        out.append(__display_element(__buffer_get_unchecked(self.keyBuf, i)))
-        out.append(": ")
-        out.append(__display_element(__buffer_get_unchecked(self.valBuf, i)))
+        out += __display_element(__buffer_get_unchecked(self.keyBuf, i))
+        out += ": "
+        out += __display_element(__buffer_get_unchecked(self.valBuf, i))
       }
       i += 1
     }
-    out.append("}")
-    return out.str()
+    out += "}"
+    return out
   }
   func copy() -> dict<K, V> {
     var out: dict<K, V> = dict<K, V>()
@@ -1280,7 +1280,7 @@ func __str_find(hay: cstr, hayLen: int, needle: cstr, needleLen: int) -> int {
  * helpers. A string may hold any bytes, 0 bytes included: its length is stored, never found by
  * looking for a 0.
  */
-export class str impl Iterable<uint8> {
+export class str impl Iterable<str> {
   // len() bytes followed by a 0 byte, so the buffer is also a C string for `func extern` calls
   // (C sees it up to its first 0 byte). Codegen's literals and interpolation fill both fields.
   var storage: cstr
@@ -1839,15 +1839,20 @@ export class str impl Iterable<uint8> {
     }
     return n > 0
   }
+  /** `for c in s` visits the one-byte strings `s[0]`, `s[1]`, ... */
   func iter() -> str_iter {
     return str_iter(self)
+  }
+  /** The bytes, as `int`s from 0 to 255: `for b in s.bytes()`, `s.bytes()[i]`. Nothing is copied. */
+  func bytes() -> str_bytes {
+    return str_bytes(self)
   }
 }
 
 /**
  * Iterates the raw UTF-8 bytes of a string.
  */
-export class str_iter impl Iterator<uint8> {
+export class str_iter impl Iterator<str> {
   // Holding the string (not its raw buffer) keeps the bytes alive for as long as the iterator.
   var source: str
   private var scan: int = 0
@@ -1857,11 +1862,52 @@ export class str_iter impl Iterator<uint8> {
     self.source = s
     self.byte_len = s.len()
   }
-  func next() -> uint8? {
+  func next() -> str? {
     if self.scan >= self.byte_len {
       return null
     }
-    var v = __cstr_byte_at(self.source.storage, self.scan)
+    let v = self.source[self.scan]
+    self.scan += 1
+    return v
+  }
+}
+
+/** A string's bytes as `int`s from 0 to 255 (`s.bytes()`): a view of the string, not a copy. */
+export class str_bytes impl Iterable<int> {
+  var source: str
+
+  func new(s: str) {
+    self.source = s
+  }
+  func len() -> int {
+    return self.source.len()
+  }
+  /** The byte at `index`; an index outside the string stops the program, as for a list. */
+  func operator [](index: int) -> int {
+    if index < 0 or index >= self.source.len() {
+      runtimeError("Index out of range")
+    }
+    return __cstr_byte_at(self.source.storage, index) as int
+  }
+  func iter() -> str_bytes_iter {
+    return str_bytes_iter(self.source)
+  }
+}
+
+export class str_bytes_iter impl Iterator<int> {
+  var source: str
+  private var scan: int = 0
+  private var byte_len: int = 0
+
+  func new(s: str) {
+    self.source = s
+    self.byte_len = s.len()
+  }
+  func next() -> int? {
+    if self.scan >= self.byte_len {
+      return null
+    }
+    let v = __cstr_byte_at(self.source.storage, self.scan) as int
     self.scan += 1
     return v
   }
@@ -1879,46 +1925,6 @@ export func chr(byte: int) -> str {
  */
 export func ord(text: str) -> int {
   return text.byteAt(0)
-}
-
-/**
- * Builds a string piece by piece in linear time (`s = s + piece` in a loop copies the whole
- * string on every step).
- */
-export class StringBuilder impl Display {
-  private var parts: list<str>
-  private var size: int = 0
-
-  func new() {
-    self.parts = []
-  }
-  func append(text: str) -> StringBuilder {
-    self.parts.push(text)
-    self.size += text.len()
-    return self
-  }
-  func appendLine(text: str) -> StringBuilder {
-    self.append(text)
-    return self.append("\n")
-  }
-  func len() -> int {
-    return self.size
-  }
-  func isEmpty() -> bool {
-    return self.size == 0
-  }
-  func clear() {
-    self.parts = []
-    self.size = 0
-  }
-  func str() -> str {
-    let joined = "".join(self.parts)
-    // Keep one piece, so building again later does not join everything a second time.
-    if self.parts.len() > 1 {
-      self.parts = [joined]
-    }
-    return joined
-  }
 }
 
 /**

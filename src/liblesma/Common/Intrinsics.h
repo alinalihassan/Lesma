@@ -58,6 +58,7 @@ enum class IntrinsicId : std::uint8_t {
   StrRtNew,
   StrRtToLower,
   StrRtToUpper,
+  StrAppendInPlace,
   FloatText,
   RegexRtReplace,
 
@@ -126,7 +127,7 @@ namespace detail {
 using P = IntrinsicParamKind;
 using R = IntrinsicReturnKind;
 
-inline constexpr std::array<IntrinsicSpec, 57> INTRINSIC_SPECS = {{
+inline constexpr std::array<IntrinsicSpec, 58> INTRINSIC_SPECS = {{
     // Raw pointer / cstr
     {"__cstr_byte_at", IntrinsicId::CstrByteAt, 2, {P::Cstr, P::Int}, R::UInt8},
     {"__cstr_byte_set", IntrinsicId::CstrByteSet, 3, {P::Cstr, P::Int, P::Int8}, R::Void},
@@ -209,6 +210,8 @@ inline constexpr std::array<IntrinsicSpec, 57> INTRINSIC_SPECS = {{
     {"__str_rt_new", IntrinsicId::StrRtNew, 2, {P::Any, P::Any}, R::Str},
     {"__str_rt_tolower", IntrinsicId::StrRtToLower, 2, {P::Any, P::Any}, R::Str},
     {"__str_rt_toupper", IntrinsicId::StrRtToUpper, 2, {P::Any, P::Any}, R::Str},
+    // `s += t` where `s`'s place holds the only reference: appended where it is (true).
+    {"__str_append_in_place", IntrinsicId::StrAppendInPlace, 2, {P::Any, P::Any}, R::Bool},
     {"__float_text", IntrinsicId::FloatText, 2, {P::Any, P::Any}, R::Int64},
     {"__regex_rt_replace",
      IntrinsicId::RegexRtReplace,

@@ -57,33 +57,30 @@ print(base64.decodeUrlSafe("Zm8_Pg") ?? "")
 
 ## Binary data
 
-A `str` can hold any bytes, so `decode` and `decodeUrlSafe` return all of the decoded data, 0 bytes
-included. When you want the bytes as a list, use the `...Bytes` variants, which work on
-`list<uint8>`:
-
-| Text in / out | Bytes in / out |
-| --- | --- |
-| `encode(str) -> str` | `encodeBytes(list<uint8>) -> str` |
-| `decode(str) -> str?` | `decodeBytes(str) -> list<uint8>?` |
-| `encodeUrlSafe(str) -> str` | `encodeUrlSafeBytes(list<uint8>) -> str` |
-| `decodeUrlSafe(str) -> str?` | `decodeUrlSafeBytes(str) -> list<uint8>?` |
+A `str` can hold any bytes, so the same four functions encode and decode binary data: `decode` and
+`decodeUrlSafe` return all of the decoded bytes, 0 included. `bytes()` reads them as numbers:
 
 ```les
 import base64
 
-let bytes: list<uint8> = base64.decodeBytes("AAEC/w==") ?? []
-print(bytes)                                // [0, 1, 2, 255]
-print(base64.encodeBytes(bytes))            // AAEC/w==
-print(base64.encodeBytes([104, 105]))       // aGk=
+let data = base64.decode("AAEC/w==") ?? ""
+var values: list<int> = []
+for b in data.bytes() {
+  values.push(b)
+}
+print(values)                              // [0, 1, 2, 255]
+print(base64.encode(data))                 // AAEC/w==
+print(base64.encode(chr(104) + chr(105)))  // aGk=
 ```
 
-This pairs with the [`hash`](/docs/guides/hashing) module's `digestBytes()`:
+This pairs with the [`hash`](/docs/guides/hashing) module's `digest()`, which returns a digest's
+raw bytes:
 
 ```les
 import base64
 from hash import Sha256
 
-print(base64.encodeBytes(Sha256().update("abc").digestBytes()))
+print(base64.encode(Sha256().update("abc").digest()))
 ```
 
 ## Next steps

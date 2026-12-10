@@ -283,42 +283,6 @@ export class TcpStream impl Display {
     }
   }
 
-  /**
-   * Sends bytes (the `list<uint8>` form of `write`).
-   *
-   * @throws NetError If the connection is closed or failed.
-   */
-  func writeBytes(bytes: list<uint8>) throws NetError {
-    if not self.open {
-      throw NetError("cannot write: the connection is closed")
-    }
-    let n = bytes.len()
-    if n == 0 {
-      return
-    }
-    let buffer = calloc(n, 1)
-    let base = buffer as int
-    var i: int = 0
-    while i < n {
-      *((base + i) as *uint8) = bytes[i]
-      i += 1
-    }
-    var sent: int = 0
-    var failure: NetError? = null
-    while sent < n {
-      let wrote = send(self.fd, (base + sent) as cstr, n - sent, 0 as int32)
-      if wrote <= 0 {
-        failure = lastError("cannot write")
-        break
-      }
-      sent += wrote
-    }
-    free(buffer)
-    if failure is not null {
-      throw failure
-    }
-  }
-
   // One recv of at most maxBytes, appended to pending: the number of bytes received, 0 at the
   // end of the stream.
   private func receiveMore(maxBytes: int) throws NetError -> int {
@@ -376,17 +340,6 @@ export class TcpStream impl Display {
   }
 
   /**
-   * Reads what is available as bytes, up to maxBytes, waiting for at least one (the
-   * `list<uint8>` form of `read`).
-   *
-   * @returns The bytes; empty when the peer closed the connection.
-   * @throws NetError On an error or timeout.
-   */
-  func readBytes(maxBytes: int) throws NetError -> list<uint8> {
-    return try self.nextBytes(maxBytes)
-  }
-
-  /**
    * Reads one line, without its "\n" or "\r\n".
    *
    * @returns The line, or null at the end of the stream with nothing left.
@@ -419,17 +372,8 @@ export class TcpStream impl Display {
    * @throws NetError On an error or timeout.
    */
   func readAll() throws NetError -> str {
-    return textOfBytes(try self.readAllBytes())
-  }
-
-  /**
-   * Reads bytes until the peer closes the connection.
-   *
-   * @throws NetError On an error or timeout.
-   */
-  func readAllBytes() throws NetError -> list<uint8> {
     while (try self.receiveMore(65536)) > 0 {}
-    return self.takePending(self.pending.len())
+    return textOfBytes(self.takePending(self.pending.len()))
   }
 
   /**

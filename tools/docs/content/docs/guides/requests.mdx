@@ -32,8 +32,7 @@ server, so check `ok()` or `status` the way you would in Python:
 | --- | --- |
 | `status` | HTTP status code |
 | `ok()` | the status is 2xx |
-| `text` | the body as text |
-| `content` | the body's bytes, `list<uint8>`: images, archives, any binary data |
+| `text` | the body, its bytes as they are: text, images, archives, any binary data |
 | `headers` | `dict<str, str>` with lowercase names (repeated headers joined with `", "`) |
 | `header(name)` | one header, case-insensitive, or `null` |
 | `url` | the final URL after redirects |
@@ -98,7 +97,7 @@ let r = try Request("GET", "https://httpbin.org/get")
 print(r.status)
 ```
 
-Bodies: `.body(text)`, `.body(bytes)` (a `list<uint8>`, e.g. from `fs.readBytes`), `.json(dict)` /
+Bodies: `.body(data)` (text or binary data, e.g. a file from `fs.readText`), `.json(dict)` /
 `.json(list)`, `.form(dict)`. `.verify(false)` skips TLS certificate checks (for local test servers
 only).
 
@@ -106,7 +105,7 @@ only).
 
 `requests.download(url, path)` (or `Request(...).download(path)`, `session.download(url, path)`)
 writes the body to a file as it arrives, so a large or binary file never has to fit in memory. The
-response's `text` and `content` are then empty; check `ok()`, since an error page is saved too. A
+response's `text` is then empty; check `ok()`, since an error page is saved too. A
 file that cannot be written is a `RequestError`:
 
 ```les nocheck

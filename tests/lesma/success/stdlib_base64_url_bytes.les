@@ -1,7 +1,7 @@
-// URL-safe Base64 (unpadded on encode, padding optional on decode), the binary-safe ...Bytes
-// variants over all 256 byte values.
+// URL-safe Base64 (unpadded on encode, padding optional on decode), and binary data: strings
+// holding all 256 byte values.
 import base64
-from base64 import encodeBytes, decodeBytes, encodeUrlSafeBytes, decodeUrlSafeBytes
+from base64 import encode, decode, encodeUrlSafe, decodeUrlSafe
 
 func check(got: str, want: str, code: int) {
   if got != want {
@@ -17,32 +17,30 @@ func checkNull(got: str?, code: int) {
   }
 }
 
-func sameBytes(got: list<uint8>?, want: list<uint8>, code: int) {
+func sameBytes(got: str?, want: str, code: int) {
   if got is null {
     print("check ${code} failed: got null")
     exit(code)
   } else {
-    if got.len() != want.len() {
-      print("check ${code} failed: length ${got.len()}, want ${want.len()}")
+    if got != want {
+      print("check ${code} failed: ${got.len()} bytes, want ${want.len()}")
       exit(code)
-    }
-    var i = 0
-    while i < want.len() {
-      if got[i] != want[i] {
-        print("check ${code} failed at byte ${i}: ${got[i] as int}, want ${want[i] as int}")
-        exit(code)
-      }
-      i += 1
     }
   }
 }
 
-let none: list<uint8> = []
-var all: list<uint8> = []
-var b = 0
-while b < 256 {
-  all.push(b as uint8)
-  b += 1
+func bytesOf(values: list<int>) -> str {
+  var out = ""
+  for v in values {
+    out += chr(v)
+  }
+  return out
+}
+
+let none = ""
+var all = ""
+for b in range(256) {
+  all += chr(b)
 }
 
 check(base64.encodeUrlSafe(""), "", 1)
@@ -74,22 +72,22 @@ checkNull(base64.decodeUrlSafe("Pz8_Pj4/"), 26)
 checkNull(base64.decodeUrlSafe("Z"), 27)
 checkNull(base64.decodeUrlSafe("Zg=x"), 28)
 check(
-  encodeBytes(all),
+  encode(all),
   "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==",
   29,
 )
 check(
-  encodeUrlSafeBytes(all),
+  encodeUrlSafe(all),
   "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t_g4eLj5OXm5-jp6uvs7e7v8PHy8_T19vf4-fr7_P3-_w",
   30,
 )
-sameBytes(decodeBytes(encodeBytes(all)), all, 31)
-sameBytes(decodeUrlSafeBytes(encodeUrlSafeBytes(all)), all, 32)
-check(encodeBytes([0, 15, 16, 255]), "AA8Q/w==", 33)
-check(encodeUrlSafeBytes([0, 15, 16, 255]), "AA8Q_w", 34)
-sameBytes(decodeBytes("AAEC/w=="), [0, 1, 2, 255], 35)
-if decodeBytes("A") is not null or decodeUrlSafeBytes("+") is not null {
+sameBytes(decode(encode(all)), all, 31)
+sameBytes(decodeUrlSafe(encodeUrlSafe(all)), all, 32)
+check(encode(bytesOf([0, 15, 16, 255])), "AA8Q/w==", 33)
+check(encodeUrlSafe(bytesOf([0, 15, 16, 255])), "AA8Q_w", 34)
+sameBytes(decode("AAEC/w=="), bytesOf([0, 1, 2, 255]), 35)
+if decode("A") is not null or decodeUrlSafe("+") is not null {
   exit(36)
 }
-check(encodeBytes(none), "", 37)
-sameBytes(decodeBytes(""), none, 38)
+check(encode(none), "", 37)
+sameBytes(decode(""), none, 38)

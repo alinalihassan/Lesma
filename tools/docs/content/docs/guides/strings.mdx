@@ -151,20 +151,20 @@ print("banana".replace("an", "AN"))
 
 ## Building strings
 
-`+` joins two strings and `+=` appends to a `var`. Each `+` copies both sides into a new string, so building a long string with `+=` in a loop copies everything built so far on every step. For that, use a `StringBuilder`, which collects the pieces and joins them once:
+`+` joins two strings into a new one, and `+=` appends to a `var` or a field. When nothing else holds the string, `+=` adds to it where it is instead of copying it, so building a long string piece by piece in a loop takes time in proportion to its length:
 
 ```les
 let names = ["Ada", "Alan", "Grace"]
 
-let out = StringBuilder()
+var out = ""
 for name in names {
-  out.append("Hello, ").append(name).appendLine("!")
+  out += "Hello, " + name + "!\n"
 }
 print(out.len())
-print(out.str())
+print(out)
 ```
 
-`append` and `appendLine` (which adds a `\n`) return the builder, so calls chain. `str()` returns the text so far, `len()` its length in bytes, `isEmpty()` whether it is empty, and `clear()` starts again. A `StringBuilder` is `Display`, so you can print or interpolate it directly.
+Other variables the string was copied into keep their text: `let before = out` followed by `out += "more"` leaves `before` as it was.
 
 ## Interpolation
 
@@ -211,10 +211,13 @@ print("1.5kg".toFloat())
 
 ## Bytes and characters
 
-`byteAt(i)` is the byte at position `i` as an `int` from 0 to 255, or -1 when `i` is out of range. `ord(text)` is the first byte of a string and `chr(byte)` (also written `str.fromByte(byte)`) the one-byte string for a byte value:
+A string holds bytes, so it also holds binary data: the standard library's file, network, hashing, Base64 and random-byte functions take and return a `str` for both text and binary content.
+
+`bytes()` views a string's bytes as `int`s from 0 to 255, without copying them: `s.bytes()[i]` is one byte and `for b in s.bytes()` visits them all. `byteAt(i)` is the byte at position `i`, or -1 when `i` is out of range. `ord(text)` is the first byte of a string and `chr(byte)` (also written `str.fromByte(byte)`) the one-byte string for a byte value:
 
 ```les
 print("A".byteAt(0))
+print("hi".bytes()[1])
 print(ord("a"))
 print(chr(72) + chr(105))
 print(str.fromByte(33))
@@ -224,16 +227,16 @@ Together they let you work with character codes, for example to shift letters:
 
 ```les
 func rot13(text: str) -> str {
-  let out = StringBuilder()
+  var out = ""
   for i in range(text.len()) {
     let b = text.byteAt(i)
     if b >= ord("a") and b <= ord("z") {
-      out.append(chr((b - ord("a") + 13) % 26 + ord("a")))
+      out += chr((b - ord("a") + 13) % 26 + ord("a"))
     } else {
-      out.append(text[i])
+      out += text[i]
     }
   }
-  return out.str()
+  return out
 }
 
 print(rot13("hello"))
@@ -255,16 +258,18 @@ To compare without regard to case, compare `toLower()` versions of both strings.
 
 ## Iterating
 
-A `for` loop over a string visits its bytes, as `uint8` values. To visit one-byte strings instead, loop over the positions:
+A `for` loop over a string visits its one-byte strings, `s[0]`, `s[1]` and so on. To visit the bytes as numbers, loop over `bytes()`:
 
 ```les
 let word = "hey"
-for b in word {
-  print(b)
+for c in word {
+  print(c)
 }
-for i in range(word.len()) {
-  print(word[i])
+var total = 0
+for b in word.bytes() {
+  total += b
 }
+print(total)
 ```
 
 ## Strings are shared
@@ -309,10 +314,11 @@ Build a new string with `slice` and `+` when other code may hold the old one.
 | `parseInt()`, `parseFloat()` | The number as `int?` or `float?`; `null` if the text is not one |
 | `toInt()`, `toFloat()` | Leading number, or 0 |
 | `byteAt(i)` | Byte at `i` as 0 to 255, or -1 |
+| `bytes()` | The bytes as `int`s, without a copy: `len()`, `[i]`, `for b in s.bytes()` |
 | `str.fromByte(b)` | One-byte string for `b` |
-| `+`, `==`, `!=`, `<`, `<=`, `>`, `>=` | Concatenation and byte-wise comparison |
+| `+`, `+=`, `==`, `!=`, `<`, `<=`, `>`, `>=` | Concatenation, appending, and byte-wise comparison |
 
-The prelude functions `chr(byte)` and `ord(text)` and the `StringBuilder` class (`append`, `appendLine`, `str`, `len`, `isEmpty`, `clear`) complete the set.
+The prelude functions `chr(byte)` and `ord(text)` complete the set.
 
 ## See also
 

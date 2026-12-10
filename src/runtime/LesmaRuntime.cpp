@@ -108,6 +108,18 @@ extern "C" void __lesma_rt_str_destroy_heap(void* payload) noexcept {
   std::free(raw);
 }
 
+// A runtime string whose bytes `__lesma_rt_str_append_in_place` moved out of its block into a
+// buffer of their own: that buffer goes too.
+extern "C" void __lesma_rt_str_destroy_heap_ext(void* payload) noexcept {
+  std::free(static_cast<LesmaStrPayload*>(payload)->storage);
+  __lesma_rt_str_destroy_heap(payload);
+}
+
+extern "C" void __lesma_rt_str_destroy_slab_ext(void* payload) noexcept {
+  std::free(static_cast<LesmaStrPayload*>(payload)->storage);
+  __lesma_rt_str_destroy_slab(payload);
+}
+
 // The text of a float as Lesma writes it, into `out` (32 bytes): the shortest digits that read
 // back as x, in fixed-point for exponents -4 to 15 and as d.ddde±XX outside; nan, the
 // infinities and the zeros as printf's %g writes them. tools/wasm/kernels.c
@@ -859,6 +871,70 @@ auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> 
   out->storage[aLen + bLen] = '\0';
   hdr->destroyFn(oldStr);
   return out;
+}
+
+auto __lesma_rt_str_append_in_place(void* str, const void* rhsStr) noexcept -> int32_t {
+  // `s += t` and `s.append(t)`: when `s`'s place holds the only reference (count 1), nobody else
+  // can see the string change, so `t` is appended to it where it is and 1 is returned; else 0,
+  // and the caller stores `s + t` instead. The object never moves (the place keeps pointing at
+  // it): bytes that sit in the object's block move once to a buffer of their own, which later
+  // appends grow geometrically, so a string built piece by piece costs linear time.
+  // tools/wasm/kernels.c is the same for WebAssembly.
+  char* raw = static_cast<char*>(str) - sizeof(LesmaArcHeader);
+  auto* hdr = reinterpret_cast<LesmaArcHeader*>(raw);
+  if (__atomic_load_n(&hdr->refCount, __ATOMIC_RELAXED) != 1) {
+    return 0;
+  }
+  auto* s = static_cast<LesmaStrPayload*>(str);
+  const auto* rhs = static_cast<const LesmaStrPayload*>(rhsStr);
+  const size_t aLen = s->length > 0 ? static_cast<size_t>(s->length) : 0U;
+  const size_t bLen = rhs->length > 0 ? static_cast<size_t>(rhs->length) : 0U;
+  if (bLen == 0U) {
+    return 1;
+  }
+  const size_t needed = aLen + bLen + 1U;
+  constexpr size_t FIXED = sizeof(LesmaArcHeader) + sizeof(LesmaStrPayload);
+  char* const inlineBytes = raw + FIXED;
+  // `s += s`, `s += s.slice(...)`: the appended bytes may be this string's own.
+  const char* b = rhs->storage;
+  const bool inside = b >= s->storage && b <= s->storage + aLen;
+  const size_t bOffset = inside ? static_cast<size_t>(b - s->storage) : 0U;
+  if (s->storage == inlineBytes) {
+    const bool heap = hdr->destroyFn == &__lesma_rt_str_destroy_heap;
+    if (!heap || allocatedBytes(raw) < FIXED + needed) {
+      // The bytes leave the block (which stays, holding the object): to a buffer later appends
+      // grow, which the string's destroy function frees from now on.
+      size_t capacity = needed * 2U;
+      capacity = capacity < 64U ? 64U : capacity;
+      char* buffer = static_cast<char*>(std::malloc(capacity));
+      std::memcpy(buffer, s->storage, aLen);
+      if (inside) {
+        b = buffer + bOffset;
+      }
+      s->storage = buffer;
+      if (heap) {
+        hdr->destroyFn = &__lesma_rt_str_destroy_heap_ext;
+      } else if (hdr->destroyFn == &__lesma_rt_str_destroy_slab) {
+        hdr->destroyFn = &__lesma_rt_str_destroy_slab_ext;
+      }
+      // Otherwise the class's own destroy function (a string `--arc-debug` counts), which
+      // frees bytes that are not in the block.
+    }
+  } else {
+    // A buffer of the string's own.
+    const size_t capacity = allocatedBytes(s->storage);
+    if (needed > capacity) {
+      const size_t grown = capacity * 2U;
+      s->storage = static_cast<char*>(std::realloc(s->storage, needed > grown ? needed : grown));
+      if (inside) {
+        b = s->storage + bOffset;
+      }
+    }
+  }
+  std::memcpy(s->storage + aLen, b, bLen);
+  s->length = static_cast<int64_t>(aLen + bLen);
+  s->storage[aLen + bLen] = '\0';
+  return 1;
 }
 
 auto __lesma_rt_hash_blocks(int64_t kind, void* state, const void* constants, const char* data,

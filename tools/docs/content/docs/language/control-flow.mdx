@@ -72,7 +72,7 @@ for i in range(10, 0, -4) {
 
 ### Over lists, dicts and strings
 
-A list yields its elements in order, a dict yields its keys in the order they were added, and a string yields its bytes as `uint8` values:
+A list yields its elements in order, a dict yields its keys in the order they were added, and a string yields its one-byte strings (`s.bytes()` yields its bytes as numbers):
 
 ```les
 let languages = ["C", "Rust", "Lesma"]
@@ -85,8 +85,8 @@ for name in ages {
   print("${name} is ${ages[name]}")
 }
 
-for byte in "hi" {
-  print(byte)
+for c in "hi" {
+  print(c)
 }
 ```
 

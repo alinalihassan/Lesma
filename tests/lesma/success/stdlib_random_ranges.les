@@ -109,7 +109,7 @@ if bytes.len() != 37 {
 }
 // Every bit of a byte is random: the seeded draw has bytes on both sides of 128.
 var high = 0
-for b in bytes {
+for b in bytes.bytes() {
   if b >= 128 {
     high += 1
   }

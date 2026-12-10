@@ -131,13 +131,13 @@ check(
 )
 
 // Long inputs: linear time, no quadratic string building.
-let sb = StringBuilder()
+var sb = ""
 var i: int = 0
 while i < 2000 {
-  sb.append("item${i}, ")
+  sb += "item${i}, "
   i += 1
 }
-let big = sb.str()
+let big = sb
 check(numbers.findAll(big).len() == 2000, 50)
 check(comma.split(big).len() == 2001, 51)
 let tagged = numbers.replace(big, "<\$0>")

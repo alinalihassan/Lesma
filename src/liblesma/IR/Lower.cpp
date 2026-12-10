@@ -1873,17 +1873,62 @@ private:
       return;
     }
     emitBlock(inNewBlock([&] {
-                Place current = place;
+                std::optional<LocalId> base;
                 if (place.base != INVALID_ID) {
-                  LocalId const base = held(place.base, "base");
-                  place.base = readLocal(base, span);
-                  current.base = readLocal(base, span);
+                  base = held(place.base, "base");
                 }
-                ExprId const value = combineForAssignment(
-                    node, readPlace(current, target->getSpan()), makeValue());
-                emit(span, AssignStmt{.target = place, .value = convert(value, place.type, span)});
+                // The place again, through the object held once: each read is an expression.
+                auto at = [&] {
+                  Place again = place;
+                  if (base) {
+                    again.base = readLocal(*base, span);
+                  }
+                  return again;
+                };
+                if (appendsToString(node, place.type)) {
+                  appendToString(node, at, makeValue(), target->getSpan());
+                  return;
+                }
+                ExprId const value =
+                    combineForAssignment(node, readPlace(at(), target->getSpan()), makeValue());
+                emit(span, AssignStmt{.target = at(), .value = convert(value, place.type, span)});
               }),
               span);
+  }
+
+  /// Whether \p node is `s += t` on a `str` place of type \p placeType.
+  static auto appendsToString(const Assignment* node, Type* placeType) -> bool {
+    Value* const method = node->getOperatorMethod();
+    Type* const owner = method != nullptr ? method->getMemberDeclaredInClass() : nullptr;
+    return node->getOperator() == TokenType::PLUS_EQUAL && owner != nullptr &&
+           TypeUtils::classPointeeOrSelf(owner)->isBuiltinStringClass() &&
+           TypeUtils::classPointeeOrSelf(placeType)->isBuiltinStringClass();
+  }
+
+  /// `s += t` on the place \p at gives: \p appended goes onto the string where it is when the
+  /// place holds the only reference to it (nobody else can see it change), else the place gets
+  /// `s + t`, as for any other operator. So a string built piece by piece costs linear time in
+  /// every build and on every target. The value is evaluated before the string is read: holding
+  /// the string across it would count a second reference.
+  template <typename PlaceAgain>
+  auto appendToString(const Assignment* node, PlaceAgain&& at, ExprId appended,
+                      llvm::SMRange targetSpan) -> void {
+    llvm::SMRange const span = node->getSpan();
+    Type* const strType = at().type;
+    LocalId const value = newLocal(strType, span, "appended");
+    initLocal(value, convert(appended, strType, span), span);
+    ExprId const inPlace =
+        makeExpr(boolType(), span,
+                 CallIntrinsic{.id = IntrinsicId::StrAppendInPlace,
+                               .args = {readPlace(at(), targetSpan), readLocal(value, span)}});
+    BlockId const copied = inNewBlock([&] {
+      ExprId const joined =
+          combineForAssignment(node, readPlace(at(), targetSpan), readLocal(value, span));
+      emit(span, AssignStmt{.target = at(), .value = convert(joined, strType, span)});
+    });
+    emit(span, IfStmt{.cond = makeExpr(boolType(), span,
+                                       UnaryOp{.op = UnaryOpKind::Not, .operand = inPlace}),
+                      .thenBlock = copied});
   }
 
   /// Whether \p expr is read as a union (not narrowed to one of its members).

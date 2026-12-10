@@ -428,25 +428,6 @@ func isStaticRoute(path: str) -> bool {
   return not path.contains(":") and not path.contains("*")
 }
 
-// Converts a `list<uint8>` to a binary-safe `str`.
-func bytesToStr(data: list<uint8>) -> str {
-  let n = data.len()
-  if n == 0 {
-    return ""
-  }
-  let buf = malloc(n + 1)
-  let base = buf as int
-  var i: int = 0
-  while i < n {
-    *((base + i) as *uint8) = data[i]
-    i += 1
-  }
-  *((base + n) as *uint8) = 0 as uint8
-  let out = str(buf as cstr, n)
-  free(buf)
-  return out
-}
-
 // The reason phrase of a status code ("Not Found" for 404), "Error" for one without a known one.
 func reasonPhrase(code: int) -> str {
   let line = statusLineFor(code)
@@ -800,22 +781,9 @@ export class Request {
     return out
   }
 
-  /** The request body as text. */
+  /** The request body, its bytes as they are (binary bodies too). */
   func text() -> str {
     return self.bodyText
-  }
-
-  /** The request body as raw bytes. */
-  func bytes() -> list<uint8> {
-    let n = self.bodyText.len()
-    var out: list<uint8> = []
-    let p = self.bodyText.cstr() as int
-    var i: int = 0
-    while i < n {
-      out.push(*((p + i) as *uint8))
-      i += 1
-    }
-    return out
   }
 
   /** The request body parsed as JSON. */
@@ -986,12 +954,13 @@ export class Response impl Display {
     return Response("", status, "")
   }
 
-  static func bytes(
-    data: list<uint8>,
-    contentType: str = "application/octet-stream",
+  /** A response with any body (binary data too) and `Content-Type`. */
+  static func body(
+    data: str,
     status: int = 200,
+    contentType: str = "application/octet-stream",
   ) -> Response {
-    return Response(bytesToStr(data), status, contentType)
+    return Response(data, status, contentType)
   }
 
   func str() -> str {
@@ -1137,18 +1106,9 @@ export class Context {
       )
   }
 
-  /** Returns a response with an arbitrary body and `Content-Type`. */
+  /** Returns a response with any body (binary data too) and `Content-Type`. */
   func body(data: str, status: int = 0, contentType: str = "application/octet-stream") -> Response {
     return self.applyHeaders(Response(data, self.resolveStatus(status), contentType))
-  }
-
-  /** Returns a binary response from a `list<uint8>`. */
-  func bytes(
-    data: list<uint8>,
-    status: int = 0,
-    contentType: str = "application/octet-stream",
-  ) -> Response {
-    return self.applyHeaders(Response.bytes(data, contentType, self.resolveStatus(status)))
   }
 
   /** Returns an HTTP redirect response (default 302 Found). */

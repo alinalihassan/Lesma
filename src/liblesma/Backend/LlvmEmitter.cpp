@@ -1509,6 +1509,12 @@ private:
                                                                   : "__lesma_rt_str_toupper",
                              ptr, {ptr, i64, ptr}),
           {args[0], args[1], strDestroy(resTy)}));
+    case IntrinsicId::StrAppendInPlace:
+      return builder.CreateICmpNE(
+          builder.CreateCall(layout.runtimeFunc("__lesma_rt_str_append_in_place",
+                                                builder.getInt32Ty(), {ptr, ptr}),
+                             {args[0], args[1]}),
+          builder.getInt32(0), "str.appended");
     case IntrinsicId::RegexRtReplace:
       return builtStr(builder.CreateCall(
           layout.runtimeFunc("__lesma_rt_regex_replace", ptr,

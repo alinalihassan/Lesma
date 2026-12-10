@@ -140,8 +140,8 @@ export class Command {
 
   // The help text `--help` prints for this command, reached as `path` (`"todo add"`).
   func help(path: str) -> str {
-    let out = StringBuilder()
-    out.append(self.summary + "\n\n" + self.usage(path) + "\n")
+    var out = ""
+    out += self.summary + "\n\n" + self.usage(path) + "\n"
     let arguments = Table()
     let options = Table()
     for p in self.params {
@@ -156,18 +156,18 @@ export class Command {
       options.row(["    --version", "Show the version"])
     }
     if not arguments.isEmpty() {
-      out.append("\nArguments:\n" + arguments.render("  "))
+      out += "\nArguments:\n" + arguments.render("  ")
     }
-    out.append("\nOptions:\n" + options.render("  "))
+    out += "\nOptions:\n" + options.render("  ")
     if not self.commands.isEmpty() {
       let commands = Table()
       for c in self.commands {
         commands.row([c.name, c.summary])
       }
-      out.append("\nCommands:\n" + commands.render("  "))
-      out.append("\nRun `${path} <command> --help` for a command's options.\n")
+      out += "\nCommands:\n" + commands.render("  ")
+      out += "\nRun `${path} <command> --help` for a command's options.\n"
     }
-    return out.str()
+    return out
   }
 
   func unknownOption(written: str, name: str, path: str) -> Outcome {

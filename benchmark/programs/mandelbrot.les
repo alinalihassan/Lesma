@@ -82,12 +82,12 @@ for i in range(size) {
   xloc.push(i as float * inv - 1.5)
 }
 print("P4\n${size} ${size}")
-var pixels: list<uint8> = []
+var pixels = ""
 let lanes = Lanes()
 for y in range(size) {
   let ci = y as float * inv - 1.0
   for x in range(chunkSize) {
-    pixels.push(mbrot8(lanes, xloc, x * 8, ci))
+    pixels += chr(mbrot8(lanes, xloc, x * 8, ci) as int)
   }
 }
-print(Md5().updateBytes(pixels).hexDigest())
+print(Md5().update(pixels).hexDigest())

@@ -1,6 +1,6 @@
 // Base64 (RFC 4648 standard and URL-safe alphabets).
 //
-// Encoders take a `str` (its bytes) or a `list<uint8>` of bytes; decoders return either.
+// Encoders take a `str`, whose bytes may be any bytes (binary data too); decoders return one.
 func extern malloc(size: int) -> *int8
 
 func extern free(ptr: cstr)
@@ -35,30 +35,6 @@ func takeStr(buf: cstr, n: int) -> str {
   let out: str = str(buf, n)
   free(buf)
   return out
-}
-
-// A copy of buf's first n bytes; frees buf.
-func takeBytes(buf: cstr, n: int) -> list<uint8> {
-  var out: list<uint8> = []
-  var i: int = 0
-  while i < n {
-    out.push(__cstr_byte_at(buf, i))
-    i += 1
-  }
-  free(buf)
-  return out
-}
-
-// A malloc'd copy of bytes, for the encoders' (pointer, length) core.
-func bufferOf(bytes: list<uint8>) -> cstr {
-  let n: int = bytes.len()
-  var buf: cstr = malloc(n + 1) as cstr
-  var i: int = 0
-  while i < n {
-    __cstr_byte_set(buf, i, bytes[i])
-    i += 1
-  }
-  return buf
 }
 
 func encodeBuffer(p: cstr, n: int, alphabet: str, pad: bool) -> str {
@@ -165,7 +141,7 @@ func decodeBuffer(text: str, table: list<int>) -> (cstr, int) {
 /**
  * Encodes text's bytes as standard Base64 (RFC 4648 section 4), with `=` padding.
  *
- * @param text Input bytes (UTF-8).
+ * @param text Input bytes (any bytes, binary data too).
  * @returns The Base64 text, e.g. encode("hi") is "aGk=".
  */
 export func encode(text: str) -> str {
@@ -173,25 +149,11 @@ export func encode(text: str) -> str {
 }
 
 /**
- * Encodes bytes as standard Base64, with `=` padding. Use this for binary data such as a hash's
- * `digestBytes()`.
- *
- * @param bytes Input bytes.
- * @returns The Base64 text.
- */
-export func encodeBytes(bytes: list<uint8>) -> str {
-  let buf: cstr = bufferOf(bytes)
-  let out: str = encodeBuffer(buf, bytes.len(), standardAlphabet, true)
-  free(buf)
-  return out
-}
-
-/**
  * Decodes standard Base64. Padding is optional; ASCII whitespace (spaces, tabs, line breaks) is
  * skipped, so wrapped MIME/PEM bodies decode as-is.
  *
  * @param text Base64 text.
- * @returns The decoded text, or null when text holds a character outside the alphabet, data after
+ * @returns The decoded bytes, or null when text holds a character outside the alphabet, data after
  *   `=` padding, wrong padding, or a length that no encoding produces.
  */
 export func decode(text: str) -> str? {
@@ -203,24 +165,10 @@ export func decode(text: str) -> str? {
 }
 
 /**
- * Decodes standard Base64 into bytes (binary-safe; same rules as `decode`).
- *
- * @param text Base64 text.
- * @returns The decoded bytes, or null when text is not valid Base64.
- */
-export func decodeBytes(text: str) -> list<uint8>? {
-  let buf, n = decodeBuffer(text, standardTable)
-  if n < 0 {
-    return null
-  }
-  return takeBytes(buf, n)
-}
-
-/**
  * Encodes text's bytes as URL-safe Base64 (RFC 4648 section 5: `-` and `_` instead of `+` and
  * `/`), without padding, as JWTs and URLs use it.
  *
- * @param text Input bytes (UTF-8).
+ * @param text Input bytes (any bytes, binary data too).
  * @returns The unpadded URL-safe Base64 text.
  */
 export func encodeUrlSafe(text: str) -> str {
@@ -228,23 +176,10 @@ export func encodeUrlSafe(text: str) -> str {
 }
 
 /**
- * Encodes bytes as unpadded URL-safe Base64.
- *
- * @param bytes Input bytes.
- * @returns The unpadded URL-safe Base64 text.
- */
-export func encodeUrlSafeBytes(bytes: list<uint8>) -> str {
-  let buf: cstr = bufferOf(bytes)
-  let out: str = encodeBuffer(buf, bytes.len(), urlAlphabet, false)
-  free(buf)
-  return out
-}
-
-/**
  * Decodes URL-safe Base64, with or without padding (whitespace is skipped).
  *
  * @param text URL-safe Base64 text.
- * @returns The decoded text, or null when text is not valid URL-safe Base64 (`+` and `/` are
+ * @returns The decoded bytes, or null when text is not valid URL-safe Base64 (`+` and `/` are
  *   rejected).
  */
 export func decodeUrlSafe(text: str) -> str? {
@@ -255,16 +190,3 @@ export func decodeUrlSafe(text: str) -> str? {
   return takeStr(buf, n)
 }
 
-/**
- * Decodes URL-safe Base64 into bytes (binary-safe).
- *
- * @param text URL-safe Base64 text.
- * @returns The decoded bytes, or null when text is not valid URL-safe Base64.
- */
-export func decodeUrlSafeBytes(text: str) -> list<uint8>? {
-  let buf, n = decodeBuffer(text, urlTable)
-  if n < 0 {
-    return null
-  }
-  return takeBytes(buf, n)
-}

@@ -34,15 +34,15 @@ if it.next() is not null {
   exit(5)
 }
 
-let bytes = "A".iter()
-let byte = bytes.next()
-if byte is null {
+let chars = "A".iter()
+let char = chars.next()
+if char is null {
   exit(6)
 } else {
-  if byte != 65 as uint8 {
+  if char != "A" {
     exit(6)
   }
 }
-if bytes.next() is not null {
+if chars.next() is not null {
   exit(7)
 }

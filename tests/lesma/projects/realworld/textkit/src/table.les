@@ -30,7 +30,7 @@ export class Table {
   // Each row on a line, every column but the last padded to its widest cell.
   func render(prefix: str) -> str {
     let widths = self.widths()
-    let out = StringBuilder()
+    var out = ""
     for cells in self.rows {
       var line = prefix
       for i in range(cells.len()) {
@@ -40,9 +40,9 @@ export class Table {
           line = line + cells[i]
         }
       }
-      out.append(line.trimEnd())
-      out.append("\n")
+      out += line.trimEnd()
+      out += "\n"
     }
-    return out.str()
+    return out
   }
 }

@@ -23,7 +23,7 @@ print(hash.md5("abc"))    // 900150983cd24fb0d6963f7d28e17f72
 ```
 
 Digests come back as hex, the form checksums and APIs use. When you need the bytes themselves, use
-a hasher's `digestBytes()` (below), which returns them as a `list<uint8>`.
+a hasher's `digest()` (below), which returns them as a string of raw bytes.
 
 SHA-1 and MD5 are broken for collision resistance. Use them only to interoperate with formats that
 require them (Git object ids, legacy checksums), and SHA-256 or SHA-512 for anything new.
@@ -41,28 +41,28 @@ let h = Sha256()
 h.update("hello ").update("world")
 print(h.hexDigest())          // same as hash.sha256("hello world")
 
-let raw = h.digestBytes()     // list<uint8>, 32 bytes
-print("${raw.len()} ${raw[0]}")
+let raw = h.digest()          // 32 bytes
+print("${raw.len()} ${raw.bytes()[0]}")
 ```
 
-`updateBytes(list<uint8>)` feeds raw bytes, including 0, which a `str` cannot hold. For
-example, a double SHA-256:
+`update` takes any bytes, 0 and binary data included, so a digest can be fed back in. For example,
+a double SHA-256:
 
 ```les
 from hash import Sha256
 
-let once = Sha256().update("hello").digestBytes()
-print(Sha256().updateBytes(once).hexDigest())
+let once = Sha256().update("hello").digest()
+print(Sha256().update(once).hexDigest())
 ```
 
-Combine `digestBytes()` with the [`base64`](/docs/guides/base64) module when a protocol wants a
+Combine `digest()` with the [`base64`](/docs/guides/base64) module when a protocol wants a
 Base64 digest:
 
 ```les
 import base64
 from hash import Sha256
 
-print(base64.encodeBytes(Sha256().update("abc").digestBytes()))
+print(base64.encode(Sha256().update("abc").digest()))
 // ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=
 ```
 
@@ -102,7 +102,7 @@ print("${shard}")
 | `sha256(text)`, `sha512(text)`, `sha1(text)`, `md5(text)` | lowercase hex digest |
 | `hmacSha256(key, msg)`, `hmacSha512(key, msg)`, `hmacSha1(key, msg)` | lowercase hex MAC |
 | `crc32(text)` | `int` in `0..2^32-1` |
-| `Sha256()`, `Sha512()`, `Sha1()`, `Md5()` | hasher: `update(str)`, `updateBytes(list<uint8>)`, `hexDigest()`, `digestBytes() -> list<uint8>` |
+| `Sha256()`, `Sha512()`, `Sha1()`, `Md5()` | hasher: `update(str)`, `hexDigest()`, `digest()` (the raw bytes) |
 
 ## Next steps
 

@@ -29,7 +29,7 @@ func isUnreserved(b: int) -> bool {
 }
 
 func percentEncode(text: str, keep: str, spaceAsPlus: bool) -> str {
-  let out = StringBuilder()
+  var out = ""
   let n = text.len()
   var run: int = 0
   var i: int = 0
@@ -38,12 +38,12 @@ func percentEncode(text: str, keep: str, spaceAsPlus: bool) -> str {
     let plain = isUnreserved(b) or keep.contains(chr(b))
     if not plain {
       if i > run {
-        out.append(text.slice(run, i))
+        out += text.slice(run, i)
       }
       if spaceAsPlus and b == 32 {
-        out.append("+")
+        out += "+"
       } else {
-        out.append("%" + hexDigit(b >> 4) + hexDigit(b & 15))
+        out += "%" + hexDigit(b >> 4) + hexDigit(b & 15)
       }
       run = i + 1
     }
@@ -53,16 +53,16 @@ func percentEncode(text: str, keep: str, spaceAsPlus: bool) -> str {
     return text
   }
   if run < n {
-    out.append(text.slice(run, n))
+    out += text.slice(run, n)
   }
-  return out.str()
+  return out
 }
 
 func percentDecode(text: str, plusAsSpace: bool) -> str? {
   if not text.contains("%") and not (plusAsSpace and text.contains("+")) {
     return text
   }
-  let out = StringBuilder()
+  var out = ""
   let n = text.len()
   var run: int = 0
   var i: int = 0
@@ -77,21 +77,21 @@ func percentDecode(text: str, plusAsSpace: bool) -> str? {
       if hi < 0 or lo < 0 {
         return null
       }
-      out.append(text.slice(run, i))
-      out.append(chr(hi * 16 + lo))
+      out += text.slice(run, i)
+      out += chr(hi * 16 + lo)
       i += 3
       run = i
     } else if plusAsSpace and b == 43 {
-      out.append(text.slice(run, i))
-      out.append(" ")
+      out += text.slice(run, i)
+      out += " "
       i += 1
       run = i
     } else {
       i += 1
     }
   }
-  out.append(text.slice(run, n))
-  return out.str()
+  out += text.slice(run, n)
+  return out
 }
 
 /**
@@ -219,29 +219,29 @@ export class Url impl Display {
 
   /** The URL as text. */
   func str() -> str {
-    let out = StringBuilder()
+    var out = ""
     if self.scheme != "" {
-      out.append(self.scheme).append(":")
+      out += self.scheme + ":"
     }
     if self.host != "" or self.scheme == "file" {
-      out.append("//")
+      out += "//"
       if self.username != "" {
-        out.append(self.username)
+        out += self.username
         if self.password != "" {
-          out.append(":").append(self.password)
+          out += ":" + self.password
         }
-        out.append("@")
+        out += "@"
       }
-      out.append(self.authority())
+      out += self.authority()
     }
-    out.append(self.path)
+    out += self.path
     if self.query != "" {
-      out.append("?").append(self.query)
+      out += "?" + self.query
     }
     if self.fragment != "" {
-      out.append("#").append(self.fragment)
+      out += "#" + self.fragment
     }
-    return out.str()
+    return out
   }
 }
 

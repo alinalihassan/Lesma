@@ -852,7 +852,7 @@ class JsonParser {
   // plain bytes are copied whole; escapes are decoded, `\uXXXX` (and a surrogate pair of them) to
   // the character's UTF-8 bytes.
   private func parseEscapedString(begin: int) -> str {
-    let out = StringBuilder()
+    var out = ""
     var start = begin
     while true {
       let at = self.scan(self.index)
@@ -863,15 +863,15 @@ class JsonParser {
       }
       let byte = self.byteAt(at)
       if byte == 34 {
-        out.append(self.source.slice(start, at))
+        out += self.source.slice(start, at)
         self.index = at + 1
-        return out.str()
+        return out
       }
       if byte < 32 {
         self.failAt(at, "unescaped control character in string")
         return ""
       }
-      out.append(self.source.slice(start, at))
+      out += self.source.slice(start, at)
       let escapeAt = at
       self.index = at + 1
       if self.isAtEnd() {
@@ -881,27 +881,27 @@ class JsonParser {
       let escape = self.cur()
       self.index += 1
       if escape == 34 {
-        out.append("\"")
+        out += "\""
       } else if escape == 92 {
-        out.append("\\")
+        out += "\\"
       } else if escape == 47 {
-        out.append("/")
+        out += "/"
       } else if escape == 110 {
-        out.append("\n")
+        out += "\n"
       } else if escape == 114 {
-        out.append("\r")
+        out += "\r"
       } else if escape == 116 {
-        out.append("\t")
+        out += "\t"
       } else if escape == 98 {
-        out.append(chr(8))
+        out += chr(8)
       } else if escape == 102 {
-        out.append(chr(12))
+        out += chr(12)
       } else if escape == 117 {
         let code = self.parseUnicodeEscape(escapeAt)
         if self.failed {
           return ""
         }
-        out.append(JsonParser.utf8(code))
+        out += JsonParser.utf8(code)
       } else {
         let shown = self.source.slice(self.index - 1, self.index)
         self.failAt(escapeAt, "invalid escape '\\${shown}'")

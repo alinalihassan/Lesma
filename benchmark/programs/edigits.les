@@ -47,14 +47,14 @@ let k = binarySearch(n)
 let p, q = sumTerms(0, k - 1)
 let answer = (p + q) * BigInt(10).pow(n - 1) / q
 let digits = answer.str()
-var out = StringBuilder()
+var out = ""
 var i = 0
 while i < n {
   if i + 10 <= n {
-    out.append("${digits.slice(i, i + 10)}\t:${i + 10}\n")
+    out += "${digits.slice(i, i + 10)}\t:${i + 10}\n"
   } else {
-    out.append("${digits.slice(i, n).padEnd(10, " ")}\t:${n}\n")
+    out += "${digits.slice(i, n).padEnd(10, " ")}\t:${n}\n"
   }
   i += 10
 }
-print(out.str().trimEnd())
+print(out.trimEnd())

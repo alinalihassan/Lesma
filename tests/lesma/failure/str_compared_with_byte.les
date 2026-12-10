@@ -1,0 +1,6 @@
+// A one-byte string is not a byte: compare it with a string, or the byte with a number.
+let s = "ab"
+let bytes = [97, 98]
+if s[0] != bytes[0] {
+  print("different")
+}

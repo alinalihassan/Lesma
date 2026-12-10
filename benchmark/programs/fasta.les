@@ -17,8 +17,8 @@ class Out {
   }
 
   func text(s: str) {
-    for b in s {
-      self.byte(b as int)
+    for b in s.bytes() {
+      self.byte(b)
     }
   }
 
@@ -72,8 +72,8 @@ func generateAndWrap(out: Out, letters: str, probs: list<float>, count: int) {
     cumulative.push(total * im as float)
   }
   var codes: list<int> = []
-  for b in letters {
-    codes.push(b as int)
+  for b in letters.bytes() {
+    codes.push(b)
   }
   let kinds = cumulative.len()
   var idx = 0
