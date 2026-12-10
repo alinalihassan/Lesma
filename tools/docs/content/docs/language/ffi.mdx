@@ -176,6 +176,11 @@ print("${value}, read ${used} characters")
 `strtol` stores a `char *` into `end`; it is declared `*int` here because only the address is
 needed, as an integer.
 
+`&x` written as an argument is the same `&x` that an [`inout` parameter](/docs/language/functions#inout-parameters)
+takes, so `x` must be a `var` (or a field or element an assignment could change). For your own
+functions, declare an `inout` parameter rather than a pointer: it works for every type, strings,
+lists and objects included, and the function cannot keep the address.
+
 ### Casts and raw memory
 
 `as` converts between raw pointer types (`p as *int32`, `p as cstr`), from a pointer to a 64-bit

@@ -1,0 +1,5 @@
+// `&` needs a place (a variable, a field or an element), not a value.
+func bump(n: inout int) {
+  n += 1
+}
+bump(&5)

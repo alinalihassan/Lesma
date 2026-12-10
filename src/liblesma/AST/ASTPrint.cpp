@@ -66,7 +66,7 @@ auto paramsToString(NodeList<Parameter> params, llvm::SourceMgr* srcMgr, const s
                     bool isTail, bool withDefaults) -> std::string {
   std::string out;
   for (const Parameter* param : params) {
-    out += (out.empty() ? "" : ", ") + param->name + ": " +
+    out += (out.empty() ? "" : ", ") + param->name + ": " + (param->inout ? "inout " : "") +
            (param->type != nullptr ? param->type->toString(srcMgr, prefix, isTail) : "?") +
            (param->variadic ? "..." : "");
     if (withDefaults && param->defaultVal != nullptr) {

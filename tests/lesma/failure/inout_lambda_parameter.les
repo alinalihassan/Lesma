@@ -1,0 +1,2 @@
+// A lambda takes no `inout` parameter.
+let f = func(n: inout int) => n

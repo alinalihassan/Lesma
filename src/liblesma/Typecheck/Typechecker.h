@@ -1036,6 +1036,8 @@ class Typechecker final {
                                       std::vector<Type*>& argTypes,
                                       const std::unordered_map<std::string, Type*>* env = nullptr)
       -> bool;
+  /// Rejects a call that passes one place twice with `&` (`swap(&x, &x)`).
+  static auto rejectPlacePassedTwice(const FuncCall* fc) -> void;
   [[nodiscard]] auto overloadArgTypesFromCall(const FuncCall* fc) -> std::vector<Type*>;
   [[nodiscard]] auto lookupFunctionInScopeThenImportedModuleCaches(
       const std::string& name, const std::vector<Type*>& methodArgTypes,

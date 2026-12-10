@@ -1,0 +1,160 @@
+// `inout` parameters: the function changes the caller's variable, field or element, passed as
+// `&place`. The call passes the place's value and stores the parameter's final value back.
+class Fail impl Error {
+  func message() -> str {
+    return "fail"
+  }
+}
+
+class Counter {
+  var count: int = 0
+  var name: str = "c"
+}
+
+class Shape {
+  func new() {}
+
+  func grow(size: inout int) {
+    size += 1
+  }
+}
+
+class Square : Shape {
+  func new() {
+    super.new()
+  }
+
+  overload func grow(size: inout int) {
+    size *= 2
+  }
+}
+
+func swap(a: inout int, b: inout int) {
+  let t = a
+  a = b
+  b = t
+}
+
+func bump(n: inout int) -> int {
+  n += 1
+  return n * 10
+}
+
+func reset(n: inout int) {
+  n = 0
+}
+
+func appendTwice(s: inout str, piece: str) {
+  s += piece
+  s += piece
+}
+
+func replaceList(xs: inout list<int>) {
+  xs.push(9)
+  xs = [1, 2, 3]
+}
+
+func rename(c: inout Counter) {
+  c = Counter()
+  c.name = "new"
+}
+
+func twice<T>(value: inout T, make: func(T) -> T) {
+  value = make(make(value))
+}
+
+func countDown(n: inout int) {
+  if n > 0 {
+    n -= 1
+    countDown(&n)
+  }
+}
+
+func forward(n: inout int) {
+  countDown(&n)
+  n += 100
+}
+
+func risky(n: inout int, fail: bool) throws Fail -> int {
+  n = 99
+  if fail {
+    throw Fail()
+  }
+  return n
+}
+
+func deferred(s: inout str) -> int {
+  defer s += "!"
+  s += "x"
+  return s.len()
+}
+
+var total = 10
+
+func touchGlobal() {
+  countDown(&total)
+}
+
+func check(ok: bool, code: int) {
+  if not ok {
+    print("check ${code} failed")
+    exit(code)
+  }
+}
+
+var x = 1
+var y = 2
+swap(&x, &y)
+check(x == 2 and y == 1, 1)
+check(bump(&x) == 30 and x == 3, 2)
+reset(&x)
+check(x == 0, 3)
+var s = "a"
+appendTwice(&s, "bc")
+check(s == "abcbc", 4)
+// A list is an object: `push` changes the one both variables hold, and assigning the parameter
+// gives the caller's variable another list.
+var xs = [5]
+let alias = xs
+replaceList(&xs)
+check(xs == [1, 2, 3] and alias == [5, 9], 5)
+let counter = Counter()
+bump(&counter.count)
+bump(&counter.count)
+check(counter.count == 2, 6)
+var nums = [10, 20]
+swap(&nums[0], &nums[1])
+check(nums == [20, 10], 7)
+var d = {"a": 1}
+bump(&d["a"])
+check(d["a"] == 2, 8)
+var c = Counter()
+let before = c
+rename(&c)
+check(c.name == "new" and before.name == "c", 9)
+var a = 3
+twice(&a, func(v: int) => v * 3)
+check(a == 27, 10)
+var w = "ab"
+twice(&w, func(v: str) => v + v)
+check(w == "abababab", 11)
+var n = 5
+countDown(&n)
+check(n == 0, 12)
+forward(&n)
+check(n == 100, 13)
+// A call that throws stores nothing back.
+var r = 1
+check((try? risky(&r, true)) == null and r == 1, 14)
+check((try! risky(&r, false)) == 99 and r == 99, 15)
+// What is deferred runs before the parameter's value goes back; the result was computed first.
+var text = "a"
+check(deferred(&text) == 2 and text == "ax!", 16)
+let shapes: list<Shape> = [Shape(), Square()]
+var size = 3
+for shape in shapes {
+  shape.grow(&size)
+}
+check(size == 8, 17)
+touchGlobal()
+check(total == 0, 18)

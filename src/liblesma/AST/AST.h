@@ -863,6 +863,9 @@ public:
    *  arguments into a list. The parser wrote `type` as `list<T>`; the function is called with
    *  the elements one by one, or with a list spread (`f(items...)`). */
   bool variadic;
+  /** `x: inout T`: the function may change the caller's variable, field or element, passed as
+   *  `&place`. A call passes the place's value and stores the parameter's final value back. */
+  bool inout = false;
   std::unique_ptr<Expression> defaultVal;
   mutable Value* resolvedSymbol = nullptr;
 
@@ -1588,6 +1591,10 @@ public:
 class UnaryOp : public Node<UnaryOp, Expression, ASTKind::UnaryOp> {
   TokenType op;
   std::unique_ptr<Expression> expr;
+  bool callArgument = false;
+  // `&place` as a call argument: the `place = place` it amounts to, which the typechecker
+  // checks (the place must be one an assignment could change).
+  mutable std::unique_ptr<Assignment> placeAssignment;
 
 public:
   UnaryOp(llvm::SMRange loc, TokenType op, std::unique_ptr<Expression> expr)
@@ -1595,6 +1602,19 @@ public:
 
   [[nodiscard]] auto getOperator() const -> TokenType { return op; }
   [[nodiscard]] auto getExpression() const -> Expression* { return expr.get(); }
+
+  /** `f(&place)`: `&` written as a whole argument of a call. Its type is `inout T`, which an
+   *  `inout` parameter takes (and a raw pointer parameter, `*T`, as the place's address);
+   *  anywhere else `&place` is a raw pointer. */
+  [[nodiscard]] auto isCallArgument() const -> bool { return callArgument; }
+  auto markCallArgument() -> void { callArgument = true; }
+  auto placeAssignmentNode() const -> const Assignment* {
+    if (placeAssignment == nullptr) {
+      placeAssignment =
+          std::make_unique<Assignment>(getSpan(), nullptr, TokenType::EQUAL, nullptr);
+    }
+    return placeAssignment.get();
+  }
 
   /** `-9223372036854775808`: INT64_MIN, an `int`, although the literal alone is a `uint64`. */
   [[nodiscard]] auto isNegatedInt64MinLiteral() const -> bool {
