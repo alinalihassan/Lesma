@@ -724,10 +724,11 @@ void Typechecker::loadImplicitStdModule(const std::string& moduleFilename) {
   auto* importType = cacheType(std::make_unique<Type>(BaseType::TY_IMPORT));
   importType->setDeclarationFilePath(basePath);
   for (auto* sym : baseScope->getSymbols()) {
-    // Methods of exported classes (`file.text`, `dict.values`) are not names of the prelude: a
-    // local `text` shadows nothing. (An enum's members are: `Ok(v)` names `Result.Ok`.)
+    // Methods of exported classes (`file.text`, `dict.values`) and of built-in types (`int.abs`)
+    // are not names of the prelude: a local `text` or `func extern abs` shadows nothing. (An
+    // enum's members are: `Ok(v)` names `Result.Ok`.)
     Type* const memberOf = sym->getMemberDeclaredInClass();
-    if (!sym->isExported() || (memberOf != nullptr && memberOf->is(BaseType::TY_CLASS))) {
+    if (!sym->isExported() || (memberOf != nullptr && !memberOf->is(BaseType::TY_ENUM))) {
       continue;
     }
     const std::string& name = sym->getName();
