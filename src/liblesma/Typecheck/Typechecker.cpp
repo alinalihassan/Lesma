@@ -2132,6 +2132,12 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
     narrowAfterAssignment(lit->getValue(), sym, assignOp, rhsType);
     return;
   }
+  if (auto* dotLhs = llvm::dyn_cast_if_present<DotOp>(lhs);
+      dotLhs != nullptr && isPointeeAccess(dotLhs)) {
+    // `p.pointee = v`.
+    checkStoreThroughPointer(node, rhs, dotLhs->getLeft(), dotLhs->getSpan());
+    return;
+  }
   if (auto* dotLhs = llvm::dyn_cast_if_present<DotOp>(lhs)) {
     // `module.name = v` on a module's exported `let`.
     auto* leftLit = llvm::dyn_cast_if_present<Literal>(dotLhs->getLeft());
@@ -2167,13 +2173,25 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
   if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(lhs)) {
     if (auto* baseLit = llvm::dyn_cast_if_present<Literal>(subscript->getLeft())) {
       Value* sym = scope->lookupValue(baseLit->getValue());
-      if (bindingForbidsContentMutation(sym)) {
+      // A `let` pointer still points where it did when `p[i] = v` stores through it.
+      bool const pointer = sym != nullptr && sym->getType() != nullptr &&
+                           sym->getType()->is(BaseType::TY_PTR) && sym->getType()->isRawPointer();
+      if (!pointer && bindingForbidsContentMutation(sym)) {
         throw TypeCheckError(node->getSpan(), "Cannot assign through immutable variable {}",
                              baseLit->getValue());
       }
     }
     Type* baseType = evalExpr(subscript->getLeft()).type;
     Type* indexType = evalExpr(subscript->getIndex()).type;
+    if (baseType != nullptr && baseType->is(BaseType::TY_PTR) && baseType->isRawPointer()) {
+      // `p[i] = v`: the i-th value from where `p` points.
+      if (indexType == nullptr || !indexType->is(BaseType::TY_INT)) {
+        throw TypeCheckError(subscript->getIndex()->getSpan(), "Pointer index must be int, got {}",
+                             indexType != nullptr ? indexType->toString() : "unknown");
+      }
+      checkStoreThroughPointer(node, rhs, subscript->getLeft(), subscript->getSpan());
+      return;
+    }
     if (baseType != nullptr && baseType->is(BaseType::TY_ARRAY) &&
         baseType->getElementType() != nullptr) {
       (void) evalExpr(lhs);
@@ -2332,10 +2350,16 @@ auto Typechecker::rejectImmutableFieldAssignment(const Assignment* node, const D
 
 auto Typechecker::typecheckStoreThroughPointer(const Assignment* node, const Expression* rhs,
                                                const UnaryOp* deref) -> void {
-  Type* pointerType = evalExpr(deref->getExpression()).type;
+  checkStoreThroughPointer(node, rhs, deref->getExpression(), deref->getSpan());
+}
+
+auto Typechecker::checkStoreThroughPointer(const Assignment* node, const Expression* rhs,
+                                           const Expression* pointer, llvm::SMRange span)
+    -> void {
+  Type* pointerType = evalExpr(pointer).type;
   if (pointerType == nullptr || !pointerType->is(BaseType::TY_PTR) ||
       !pointerType->isRawPointer()) {
-    throw TypeCheckError(deref->getSpan(), "Storing through `*` requires a raw pointer, got {}",
+    throw TypeCheckError(span, "Storing through a pointer requires a `Pointer<T>`, got {}",
                          pointerType != nullptr ? pointerType->toString() : "void");
   }
   // Raw memory holds plain values: a managed value (str, list, class, ...) stored there would
@@ -2345,9 +2369,9 @@ auto Typechecker::typecheckStoreThroughPointer(const Assignment* node, const Exp
                                                  BaseType::TY_FLOAT32, BaseType::TY_BOOL}) ||
                             targetType->isRawPointer();
   if (!plainPointee) {
-    throw TypeCheckError(deref->getSpan(),
+    throw TypeCheckError(span,
                          "Cannot store through a pointer to {}: only integer, float, bool and "
-                         "raw pointer values can be stored through `*`",
+                         "pointer values can be stored through a pointer",
                          targetType->toString());
   }
   if (node->getOperator() == TokenType::NULL_COALESCE_EQUAL) {
@@ -2804,6 +2828,9 @@ auto Typechecker::visit(const SubscriptOp* node) -> ExprResult {
     }
     requireIntIndex("Tuple");
     elementType = fields[*idx]->type;
+  } else if (baseType != nullptr && baseType->is(BaseType::TY_PTR) && baseType->isRawPointer()) {
+    requireIntIndex("Pointer"); // `p[i]`: the i-th value from where `p` points
+    elementType = baseType->getElementType();
   } else if (baseType != nullptr && baseType->is(BaseType::TY_ARRAY) &&
              baseType->getElementType() != nullptr) {
     requireIntIndex("List");
@@ -3139,7 +3166,14 @@ auto Typechecker::visit(const UnaryOp* node) -> ExprResult {
       checkAssignment(node->placeAssignmentNode(), node->getExpression(), node->getExpression());
       return ExprResult::of(types.inoutOf(typeAsPtrIfClassForOverload(operand)));
     }
-    // Whatever is written through the pointer is an assignment to the variable.
+    // `&x` as a value: a pointer to the variable. Whatever is written through it is an assignment
+    // to the variable.
+    if (!isPlainPointee(operand) && !mainFileIsStdlib()) {
+      throw TypeCheckError(node->getSpan(),
+                           "A pointer points at plain data (a number, a `bool`, a `cstr` or "
+                           "another pointer), not at {}",
+                           operand->toString());
+    }
     markStorageRootReassigned(node->getExpression());
     return ExprResult::of(types.pointerTo(operand));
   case TokenType::STAR:

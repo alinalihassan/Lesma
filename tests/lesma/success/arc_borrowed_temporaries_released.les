@@ -4,11 +4,11 @@
 func extern strlen(s: cstr) -> int
 
 class Handle {
-  var raw: *int8
+  var raw: Pointer<int8>
   var name: str
 
   func new(name: str) {
-    self.raw = 0 as *int8
+    self.raw = 0 as Pointer<int8>
     self.name = name
   }
 

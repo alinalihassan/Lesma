@@ -17,8 +17,8 @@ func extern __lesma_rt_json_number(
   s: cstr,
   len: int,
   pos: int,
-  outFloat: *float,
-  outInt: *int,
+  outFloat: Pointer<float>,
+  outInt: Pointer<int>,
 ) -> int
 
 func extern __lesma_rt_i64_to_chars(buf: cstr, value: int) -> int

@@ -1,20 +1,20 @@
 // Calendar dates and times. Pure Lesma apart from reading the clock and the local UTC offset:
 // conversions use Howard Hinnant's days_from_civil / civil_from_days (proleptic Gregorian
 // calendar), not timegm/mktime, and formatting does not call strftime.
-func extern clock_gettime(clockId: int32, ts: *int8) -> int32
+func extern clock_gettime(clockId: int32, ts: Pointer<int8>) -> int32
 
-func extern localtime_r(timer: *int, result: *int8) -> *int8
+func extern localtime_r(timer: Pointer<int>, result: Pointer<int8>) -> Pointer<int8>
 
-func extern free(ptr: *int8)
+func extern free(ptr: Pointer<int8>)
 
 import platform
 
 // C's `long` at an address: as wide as a pointer (4 bytes on WebAssembly).
 func readLong(address: int) -> int {
   if platform.pointerSize == 4 {
-    return *(address as *int32) as int
+    return (address as Pointer<int32>).pointee as int
   }
-  return *(address as *int)
+  return (address as Pointer<int>).pointee
 }
 
 let NANOS_PER_SECOND: int = 1000000000
@@ -99,7 +99,7 @@ func realtimeNow() -> (int, int) {
   let ts = calloc(16, 1)
   clock_gettime(0 as int32, ts)
   // struct timespec: a 64-bit time_t, then a long.
-  let secs: int = *(ts as *int)
+  let secs: int = (ts as Pointer<int>).pointee
   let ns = readLong(ts as int + 8)
   free(ts)
   return (secs, ns)

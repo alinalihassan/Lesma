@@ -1,4 +1,4 @@
 // Storing a managed value through a raw pointer would escape reference counting.
 var s = "a"
 let p = &s
-*p = "b"
+p.pointee = "b"

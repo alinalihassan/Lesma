@@ -1,4 +1,4 @@
 // The stored value must fit the pointee type.
 var n: int32 = 1 as int32
 let p = &n
-*p = 1.5
+p.pointee = 1.5

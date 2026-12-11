@@ -3,16 +3,16 @@ from platform import OS
 
 func extern usleep(usec: int)
 
-func extern clock_gettime(clockId: int32, ts: *int8) -> int32
+func extern clock_gettime(clockId: int32, ts: Pointer<int8>) -> int32
 
-func extern free(ptr: *int8)
+func extern free(ptr: Pointer<int8>)
 
 // C's `long` at an address: as wide as a pointer (4 bytes on WebAssembly).
 func readLong(address: int) -> int {
   if platform.pointerSize == 4 {
-    return *(address as *int32) as int
+    return (address as Pointer<int32>).pointee as int
   }
-  return *(address as *int)
+  return (address as Pointer<int>).pointee
 }
 
 // CLOCK_MONOTONIC differs between platforms: 6 on Darwin, 1 on Linux and WebAssembly.
@@ -27,7 +27,7 @@ func monotonicClock() -> int32 {
 func readClock(clockId: int32) -> (int, int) {
   let ts = calloc(16, 1)
   clock_gettime(clockId, ts)
-  let secs: int = *(ts as *int)
+  let secs: int = (ts as Pointer<int>).pointee
   let ns = readLong(ts as int + 8)
   free(ts)
   return (secs, ns)

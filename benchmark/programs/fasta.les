@@ -1,18 +1,18 @@
-func extern write(fd: int32, data: *int8, n: int) -> int
+func extern write(fd: int32, data: Pointer<int8>, n: int) -> int
 
-func extern malloc(size: int) -> *int8
+func extern malloc(size: int) -> Pointer<int8>
 
 // Standard output through one 64 KB buffer: `print` takes a str, and building a str per line
 // would measure the allocator.
 class Out {
-  var buffer: *int8 = malloc(65536)
+  var buffer: Pointer<int8> = malloc(65536)
   var used: int = 0
 
   func byte(b: int) {
     if self.used == 65536 {
       self.flush()
     }
-    *((self.buffer as int + self.used) as *uint8) = b as uint8
+    ((self.buffer as int + self.used) as Pointer<uint8>).pointee = b as uint8
     self.used += 1
   }
 
@@ -107,7 +107,10 @@ if argv.len() > 0 {
   n = argv[0].parseInt() ?? 1000
 }
 let out = Out()
-let alu = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTC" + "AGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCG" + "TGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGG" + "AGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA"
+let alu = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTC"
+  + "AGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCG"
+  + "TGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGG"
+  + "AGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA"
 out.text(">ONE Homo sapiens alu\n")
 repeatAndWrap(out, alu, 2 * n)
 out.text(">TWO IUB ambiguity codes\n")
@@ -115,8 +118,13 @@ generateAndWrap(
   out,
   "acgtBDHKMNRSVWY",
   [0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02],
-  3 * n
+  3 * n,
 )
 out.text(">THREE Homo sapiens frequency\n")
-generateAndWrap(out, "acgt", [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008], 5 * n)
+generateAndWrap(
+  out,
+  "acgt",
+  [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008],
+  5 * n,
+)
 out.flush()

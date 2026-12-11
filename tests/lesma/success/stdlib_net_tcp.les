@@ -4,7 +4,7 @@ from net import TcpListener, TcpStream, NetError
 
 func extern fork() -> int32
 
-func extern waitpid(pid: int32, status: *int, options: int32) -> int32
+func extern waitpid(pid: int32, status: Pointer<int>, options: int32) -> int32
 
 func check(cond: bool, code: int) {
   if not cond {

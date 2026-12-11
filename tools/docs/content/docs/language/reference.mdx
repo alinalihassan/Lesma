@@ -56,7 +56,7 @@ The built-in type names in the next section are keywords too. `self`, `new`, `st
 | `any` | any value, checked at run time | [Types](/docs/language/types#any) |
 | `func(A) -> R` | function value | [Functions](/docs/language/functions#function-types) |
 | `void` | no value | [Functions](/docs/language/functions#declaring-and-calling) |
-| `*T`, `cstr` | raw pointer, C string | [FFI](/docs/language/ffi) |
+| `Pointer<T>`, `cstr` | raw pointer, C string | [FFI](/docs/language/ffi) |
 
 ## Operators
 
@@ -65,7 +65,7 @@ From the tightest binding to the loosest. Operators on one row group left to rig
 | Operators | Meaning |
 | --- | --- |
 | `x.y` `f(x)` `x[i]` | member access, call, index |
-| `-x` `!x` `~x` `*p` `&x` `await t` | negate, logical not, bitwise complement, dereference, address of, await |
+| `-x` `!x` `~x` `&x` `await t` | negate, logical not, bitwise complement, place or address, await |
 | `as` | conversion |
 | `**` | power |
 | `*` `/` `%` | multiply, divide, remainder |

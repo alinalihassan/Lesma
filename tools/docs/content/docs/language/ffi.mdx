@@ -50,8 +50,8 @@ Use these Lesma types in `func extern` signatures:
 | `float` | `float32` |
 | `bool` (`_Bool`) | `bool` |
 | `char *`, `const char *` | `cstr` |
-| `T *`, `void *` | `*T`, for example `*int32`, `*int8` for untyped memory |
-| `T **` | `**T` |
+| `T *`, `void *` | `Pointer<T>`, for example `Pointer<int32>`, `Pointer<int8>` for untyped memory |
+| `T **` | `Pointer<Pointer<T>>` |
 | no return value (`void`) | leave out `->`, or write `-> void` |
 
 C's `int` is 32 bits, but Lesma's `int` is 64: declaring a C `int` parameter as `int` is a common
@@ -142,25 +142,28 @@ not use them. If the library is not installed, the program fails with
 
 ## Pointers
 
-`*T` is a raw pointer to a `T`. `&x` is the address of a variable `x` of plain data (an integer,
-`float`, `bool`, `cstr` or raw pointer), `*p` reads through a pointer, and `*p = v` writes through
-it, compound assignments included. `**T` is a pointer to a pointer:
+`Pointer<T>` is a raw pointer to a `T`, which must be plain data: an integer, a `float`, a `bool`,
+a `cstr` or another pointer. `&x` is a pointer to the variable `x`, `p.pointee` is the value `p`
+points at and `p[i]` the `i`-th value from there, counted in `T`s; both can be read and written:
 
 ```les
 var x = 5
-let p: *int = &x
-*p = 7
-*p += 3
+let p: Pointer<int> = &x
+p.pointee = 7
+p.pointee += 3
 print(x)
 
-let pp: **int = &p
-print(**pp)
+let pp = &p
+print(pp.pointee.pointee)
 ```
+
+Nothing checks that the memory behind a pointer is still there, or that `p[i]` stays inside it (see
+[Safety](#safety)).
 
 The usual use of `&x` is a C function that returns a second result through a pointer argument:
 
 ```les
-func extern strtol(text: cstr, end: *int, base: int32) -> int
+func extern strtol(text: cstr, end: Pointer<int>, base: int32) -> int
 
 func parseHex(text: str) -> (int, int) {
   var end: int = 0
@@ -173,8 +176,8 @@ let value, used = parseHex("ff zz")
 print("${value}, read ${used} characters")
 ```
 
-`strtol` stores a `char *` into `end`; it is declared `*int` here because only the address is
-needed, as an integer.
+`strtol` stores a `char *` into `end`; it is declared `Pointer<int>` here because only the address
+is needed, as an integer.
 
 `&x` written as an argument is the same `&x` that an [`inout` parameter](/docs/language/functions#inout-parameters)
 takes, so `x` must be a `var` (or a field or element an assignment could change). For your own
@@ -183,40 +186,37 @@ lists and objects included, and the function cannot keep the address.
 
 ### Casts and raw memory
 
-`as` converts between raw pointer types (`p as *int32`, `p as cstr`), from a pointer to a 64-bit
-integer (`p as int`), and back (`address as *int`). These conversions are never implicit. Pointer
-arithmetic is done on the integer, in bytes:
+`as` converts between pointer types (`p as Pointer<int32>`, `p as cstr`), from a pointer to a
+64-bit integer (`p as int`), and back (`address as Pointer<int>`). These conversions are never
+implicit. `p[i]` walks memory in elements; for byte offsets, compute on the integer:
 
 ```les
-func extern malloc(size: int) -> *int8
+func extern malloc(size: int) -> Pointer<int8>
 
-func extern free(p: *int8)
+func extern free(p: Pointer<int8>)
 
 let count = 4
-let block = malloc(count * 8)
-let base = block as int
-
-for i in range(count) {
-  let slot = (base + i * 8) as *int
-  *slot = i * i
-}
+let squares = malloc(count * 8) as Pointer<int>
 
 var total = 0
 for i in range(count) {
-  total += *((base + i * 8) as *int)
+  squares[i] = i * i
+}
+for i in range(count) {
+  total += squares[i]
 }
 print(total)
-free(block)
+free(squares as Pointer<int8>)
 ```
 
-A pointer compares with `0` to test for null (`p == 0`, `p as int == 0`), and `0 as *int8` is a null
-pointer to pass to C.
+A pointer compares with `0` to test for null (`p == 0`, `p as int == 0`), and `0 as Pointer<int8>`
+is a null pointer to pass to C.
 
-Only plain data can be stored through a pointer. Strings, lists, dicts and objects are reference
-counted, and raw memory is not, so writing one through a pointer is rejected:
+Only plain data can be behind a pointer. Strings, lists, dicts and objects are reference counted,
+and raw memory is not, so a pointer to one is rejected:
 
 ```text
-Error: Storing through `*` requires a raw pointer, got *str
+Error: `Pointer<T>` points at plain data (a number, a `bool`, a `cstr` or another pointer), got str
 ```
 
 ## Callbacks
@@ -226,16 +226,16 @@ declare the parameter with a function type and pass a named function. C receives
 code:
 
 ```les
-func extern qsort(base: *int8, count: int, size: int, compare: func(*int8, *int8) -> int32)
+func extern qsort(base: Pointer<int8>, count: int, size: int, compare: func(Pointer<int8>, Pointer<int8>) -> int32)
 
-func extern memcmp(a: *int8, b: *int8, n: int) -> int32
+func extern memcmp(a: Pointer<int8>, b: Pointer<int8>, n: int) -> int32
 
-func byByte(a: *int8, b: *int8) -> int32 {
+func byByte(a: Pointer<int8>, b: Pointer<int8>) -> int32 {
   return memcmp(a, b, 1)
 }
 
 var word = "dbca"
-qsort(word.cstr() as *int8, word.len(), 1, byByte)
+qsort(word.cstr() as Pointer<int8>, word.len(), 1, byByte)
 print(word)
 ```
 
@@ -246,8 +246,8 @@ cannot be passed to a C function" when it tries.
 
 ## Safety
 
-Inside `func extern` calls and pointer code, the compiler's guarantees stop. You are responsible
-for:
+In `func extern` calls and through raw pointers, the compiler's guarantees stop. You are
+responsible for:
 
 - Matching each declaration to the real C prototype, sizes and signedness included.
 - Not using memory after `free`, freeing it once, and freeing what you allocate.

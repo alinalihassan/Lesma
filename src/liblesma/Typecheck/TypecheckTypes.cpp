@@ -453,6 +453,14 @@ auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
   }
 }
 
+auto Typechecker::isPlainPointee(Type* type) -> bool {
+  return type != nullptr &&
+         !type->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_TRAIT_EXISTENTIAL,
+                         BaseType::TY_UNION, BaseType::TY_FUNCTION, BaseType::TY_TUPLE,
+                         BaseType::TY_ARRAY, BaseType::TY_VOID}) &&
+         (!type->is(BaseType::TY_PTR) || type->isRawPointer());
+}
+
 auto Typechecker::resolveCustomTypeExpr(const TypeExpr* node) -> Type* {
   const std::string lookupName = node->getLookupName();
   auto notFound = [&]() -> TypeCheckError {
@@ -461,6 +469,18 @@ auto Typechecker::resolveCustomTypeExpr(const TypeExpr* node) -> Type* {
                           "to the generic parameter list (e.g. func foo<T>(x: T) -> T).",
                           node->getName());
   };
+  if (lookupName == "Pointer" && node->getTypeArgs().size() == 1U &&
+      currentGenericTypes.find(lookupName) == currentGenericTypes.end()) {
+    // `Pointer<T>`: a raw pointer to a `T` of plain data (C's `T *`).
+    Type* element = resolveType(node->getTypeArgs()[0]);
+    if (!isPlainPointee(element)) {
+      throw TypeCheckError(node->getSpan(),
+                           "`Pointer<T>` points at plain data (a number, a `bool`, a `cstr` or "
+                           "another pointer), got {}",
+                           element != nullptr ? element->toString() : "nothing");
+    }
+    return types.pointerTo(element);
+  }
   auto genericIt = currentGenericTypes.find(lookupName);
   if (genericIt != currentGenericTypes.end()) {
     if (Value* genericSymbol = scope->lookup(lookupName)) {

@@ -20,11 +20,11 @@ import thread
 
 func extern access(path: cstr, mode: int32) -> int32
 
-func extern opendir(path: cstr) -> *int8
+func extern opendir(path: cstr) -> Pointer<int8>
 
-func extern readdir(dir: *int8) -> *int8
+func extern readdir(dir: Pointer<int8>) -> Pointer<int8>
 
-func extern closedir(dir: *int8) -> int32
+func extern closedir(dir: Pointer<int8>) -> int32
 
 func extern mkdir(path: cstr, mode: uint16) -> int32
 
@@ -34,32 +34,32 @@ func extern unlink(path: cstr) -> int32
 
 func extern rename(oldPath: cstr, newPath: cstr) -> int32
 
-func extern fopen(path: cstr, mode: cstr) -> *int8
+func extern fopen(path: cstr, mode: cstr) -> Pointer<int8>
 
-func extern fclose(stream: *int8) -> int32
+func extern fclose(stream: Pointer<int8>) -> int32
 
-func extern fwrite(src: cstr, size: int, count: int, stream: *int8) -> int
+func extern fwrite(src: cstr, size: int, count: int, stream: Pointer<int8>) -> int
 
-func extern fread(dest: cstr, size: int, count: int, stream: *int8) -> int
+func extern fread(dest: cstr, size: int, count: int, stream: Pointer<int8>) -> int
 
-func extern ferror(stream: *int8) -> int32
+func extern ferror(stream: Pointer<int8>) -> int32
 
-func extern fseek(stream: *int8, offset: int, whence: int32) -> int32
+func extern fseek(stream: Pointer<int8>, offset: int, whence: int32) -> int32
 
-func extern ftell(stream: *int8) -> int
+func extern ftell(stream: Pointer<int8>) -> int
 
-func extern free(ptr: *int8)
+func extern free(ptr: Pointer<int8>)
 
-func extern malloc(size: int) -> *int8
+func extern malloc(size: int) -> Pointer<int8>
 
-func extern realloc(ptr: *int8, size: int) -> *int8
+func extern realloc(ptr: Pointer<int8>, size: int) -> Pointer<int8>
 
 func extern strerror(code: int32) -> cstr
 
 // errno's address: `__error` on macOS, `__errno_location` on Linux and WebAssembly.
-func extern __error() -> *int32
+func extern __error() -> Pointer<int32>
 
-func extern __errno_location() -> *int32
+func extern __errno_location() -> Pointer<int32>
 
 // errno values: the same on macOS and Linux; Emscripten's C library (WebAssembly) numbers them
 // as WASI does.
@@ -102,9 +102,9 @@ export class IoError impl Error, Display {
 
 func lastErrno() -> int {
   if platform.os == OS.MacOS {
-    return *__error() as int
+    return (__error()).pointee as int
   }
-  return *__errno_location() as int
+  return (__errno_location()).pointee as int
 }
 
 // The error for errno `code`.
@@ -301,7 +301,7 @@ export func copy(source: str, destination: str) throws IoError {
       break
     }
   }
-  free(buf as *int8)
+  free(buf as Pointer<int8>)
   fclose(input)
   if fclose(output) != 0 as int32 and failure is null {
     failure = lastError("write", destination)

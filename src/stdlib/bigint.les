@@ -5,7 +5,7 @@
 // (src/runtime/LesmaBigInt.cpp: Karatsuba multiplication, divide-and-conquer division and
 // decimal conversion); targets without the runtime (WebAssembly) use the schoolbook versions
 // below (`fb...`), which compute the same results more slowly.
-func extern malloc(size: int) -> *int8
+func extern malloc(size: int) -> Pointer<int8>
 
 func extern free(ptr: cstr)
 

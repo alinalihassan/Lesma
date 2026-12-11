@@ -1456,6 +1456,8 @@ private:
     }
     case IntrinsicId::CstrOffset:
       return builder.CreateInBoundsGEP(builder.getInt8Ty(), args[0], args[1]);
+    case IntrinsicId::PtrOffset:
+      return builder.CreateGEP(layout.getStoredType(call.typeArgs.front()), args[0], args[1]);
     case IntrinsicId::BufferNew:
     case IntrinsicId::BufferZeroed:
     case IntrinsicId::BufferData:

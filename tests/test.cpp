@@ -1175,24 +1175,6 @@ TEST(ParserTests, ParsesNewlineBeforeClosersWithoutTrailingComma) {
   }
 }
 
-TEST(ParserTests, LineStartingWithStarAssignmentIsAPointerStore) {
-  // `*p = 7` on its own line stores through `p`; it does not continue `&x` as `&x * p`.
-  ParsedSource const parsed = parseSource("let p = &x\n*p = 7\n**pp = 8\nlet y = a\n  * b\n");
-  auto children = parsed.statements();
-  ASSERT_EQ(children.size(), 4);
-  auto const* store = llvm::dyn_cast<Assignment>(children[1]);
-  ASSERT_NE(store, nullptr);
-  auto const* deref = llvm::dyn_cast<UnaryOp>(store->getLeftHandSide());
-  ASSERT_NE(deref, nullptr);
-  EXPECT_EQ(deref->getOperator(), TokenType::STAR);
-  auto const* doubleStore = llvm::dyn_cast<Assignment>(children[2]);
-  ASSERT_NE(doubleStore, nullptr);
-  auto const* outer = llvm::dyn_cast<UnaryOp>(doubleStore->getLeftHandSide());
-  ASSERT_NE(outer, nullptr);
-  EXPECT_NE(llvm::dyn_cast<UnaryOp>(outer->getExpression()), nullptr);
-  EXPECT_NE(llvm::dyn_cast<VarDecl>(children[3]), nullptr);
-}
-
 TEST(FormatterTests, FormatFilePreservesCommentsAndIsIdempotent) {
   std::filesystem::path const path =
       std::filesystem::temp_directory_path() / "lesma_fmt_preserves_comments.les";
@@ -1366,9 +1348,8 @@ TEST(FormatterTests, FormatSourceKeepsParenthesesTheParserNeeds) {
                              "print((x is int) == true)\n";
   EXPECT_EQ(format(source), source);
   EXPECT_EQ(
-      format("print((-x) as int)\nprint(-(x as int))\nprint(*(*p))\nprint((a.b)[0])\n"
-             "print((await t) + 1)\n"),
-      "print(-x as int)\nprint(-(x as int))\nprint(**p)\nprint(a.b[0])\nprint(await t + 1)\n");
+      format("print((-x) as int)\nprint(-(x as int))\nprint((a.b)[0])\nprint((await t) + 1)\n"),
+      "print(-x as int)\nprint(-(x as int))\nprint(a.b[0])\nprint(await t + 1)\n");
   // A cast written without parentheses gets none: formatting is stable on such code.
   std::string const bare = "print(n as int % 3)\n"
                            "print(p as int == 0)\n"
@@ -1491,7 +1472,7 @@ TEST(FormatterTests, FormatSourcePreservesNullCoalescingAssignment) {
 }
 
 TEST(FormatterTests, FormatSourcePreservesAddressOfUnaryOperator) {
-  std::string const formatted = format("var x = 1\nlet p: *int = &x\n");
+  std::string const formatted = format("var x = 1\nlet p: Pointer<int> = &x\n");
   EXPECT_NE(formatted.find("&x"), std::string::npos);
   EXPECT_EQ(formatted.find("?x"), std::string::npos);
 }
@@ -1900,7 +1881,7 @@ TEST(AnalysisParseRecoveryTests, CollectsMultipleParserDiagnostics) {
   constexpr auto source = R"(let x = 1
 +
 let y = 2
-*
+/
 let z = 3
 )";
   auto const errors = messages(analyzeSource(source), AnalysisDiagnosticSeverity::Error);

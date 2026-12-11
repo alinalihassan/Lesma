@@ -374,12 +374,18 @@ auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
         llvm::SMRange{left->getStart(), right->getEnd()}, std::move(lexeme), std::move(elems)));
   }
   if (advanceIfMatchAny<TokenType::STAR>()) {
-    return wrapOptionalType(pointerTo(type->getStart(), parseTypePrimary()));
+    auto pointer = pointerTo(type->getStart(), parseTypePrimary());
+    error(type, fmt::format("A pointer type is written `Pointer<{}>`, not `{}`",
+                            pointer->getElementType()->getName(), pointer->getName()));
+    return wrapOptionalType(std::move(pointer));
   }
   if (advanceIfMatchAny<TokenType::POWER>()) {
     // `**int` lexes as the power operator: a pointer to a pointer.
     auto inner = pointerTo(llvm::SMLoc::getFromPointer(type->getStart().getPointer() + 1),
                            parseTypePrimary());
+    error(type, fmt::format("A pointer type is written `Pointer<Pointer<{}>>`, not `**{}`",
+                            inner->getElementType()->getName(),
+                            inner->getElementType()->getName()));
     return wrapOptionalType(pointerTo(type->getStart(), std::move(inner)));
   }
   if (checkBuiltinType(0)) {
@@ -1042,6 +1048,10 @@ auto Parser::parseUnary() -> std::unique_ptr<Expression> {
   if (advanceIfMatchAny<TokenType::MINUS, TokenType::STAR, TokenType::AMPERSAND, TokenType::BANG,
                         TokenType::TILDE>()) {
     auto* op = previous();
+    if (op->type == TokenType::STAR) {
+      error(op, "The value a pointer points at is `p.pointee` (and `p[i]` the i-th from it), not "
+                "`*p`");
+    }
     skipNewlines();
     auto expr = parseUnary(); // Recursive call for chained unary operators
     return std::make_unique<UnaryOp>(llvm::SMRange{op->getStart(), expr->getEnd()}, op->type,
@@ -1085,6 +1095,8 @@ auto Parser::parseUnary() -> std::unique_ptr<Expression> {
   // `**pp` lexes as the power operator; in prefix position it is two dereferences.
   if (advanceIfMatchAny<TokenType::POWER>()) {
     auto* op = previous();
+    error(op, "The value a pointer points at is `p.pointee`, not `*p` (`p.pointee.pointee` for "
+              "`**p`)");
     skipNewlines();
     auto expr = parseUnary();
     llvm::SMRange const innerSpan{llvm::SMLoc::getFromPointer(op->getStart().getPointer() + 1),
@@ -1792,7 +1804,11 @@ auto Parser::parseBlock(std::unique_ptr<Expression>* tailExpr) -> std::unique_pt
   std::vector<std::unique_ptr<Statement>> statements;
 
   auto startsStatement = [this]() -> bool {
-    return checkAny<TokenType::FUNC, TokenType::TRAIT, TokenType::IMPORT, TokenType::FROM,
+    // `func(` and `func<` begin a lambda, which may be the block's value.
+    if (check(TokenType::FUNC)) {
+      return !check(TokenType::LEFT_PAREN, 1) && !check(TokenType::LESS, 1);
+    }
+    return checkAny<TokenType::TRAIT, TokenType::IMPORT, TokenType::FROM,
                     TokenType::CLASS, TokenType::ENUM, TokenType::EXPORT, TokenType::LET,
                     TokenType::VAR, TokenType::IF, TokenType::WHILE, TokenType::FOR,
                     TokenType::BREAK, TokenType::CONTINUE, TokenType::RETURN, TokenType::DEFER,

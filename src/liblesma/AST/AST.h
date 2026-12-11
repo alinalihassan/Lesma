@@ -505,6 +505,11 @@ public:
     return name.substr(0, angle);
   }
   [[nodiscard]] auto getType() const -> TokenType { return type; }
+  /** A raw pointer as written: `Pointer<T>` (or the `*T` the parser rejects). */
+  [[nodiscard]] auto isRawPointer() const -> bool {
+    return type == TokenType::PTR_TYPE || (type == TokenType::CUSTOM_TYPE && typeArgs.size() == 1U &&
+                                           getLookupName() == "Pointer");
+  }
   [[nodiscard]] auto isSpread() const -> bool { return spread; }
   auto markSpread() -> void { spread = true; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }

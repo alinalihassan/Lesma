@@ -1,20 +1,20 @@
 // A named function passed to C is its code pointer (C used to be handed a closure pair).
-func extern qsort(base: *int8, count: int, size: int, compare: func(*int8, *int8) -> int32)
+func extern qsort(base: Pointer<int8>, count: int, size: int, compare: func(Pointer<int8>, Pointer<int8>) -> int32)
 
-func extern calloc(count: int, size: int) -> *int8
+func extern calloc(count: int, size: int) -> Pointer<int8>
 
-func extern free(ptr: *int8)
+func extern free(ptr: Pointer<int8>)
 
-func extern memcmp(a: *int8, b: *int8, n: int) -> int32
+func extern memcmp(a: Pointer<int8>, b: Pointer<int8>, n: int) -> int32
 
-func byByte(a: *int8, b: *int8) -> int32 {
+func byByte(a: Pointer<int8>, b: Pointer<int8>) -> int32 {
   return memcmp(a, b, 1)
 }
 
 let bytes = calloc(4, 1)
 let text = str(bytes as cstr)
 var word = "dbca"
-qsort(word.cstr() as *int8, 4, 1, byByte)
+qsort(word.cstr() as Pointer<int8>, 4, 1, byByte)
 if word != "abcd" {
   exit(1)
 }

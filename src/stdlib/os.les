@@ -8,46 +8,46 @@ from platform import OS
 
 func extern __lesma_argc() -> int
 
-func extern __lesma_argv() -> *int8
+func extern __lesma_argv() -> Pointer<int8>
 
 func extern __lesma_arg(index: int) -> cstr
 
-func extern getenv(name: cstr) -> *int8
+func extern getenv(name: cstr) -> Pointer<int8>
 
 func extern setenv(name: cstr, value: cstr, overwrite: int32) -> int32
 
 func extern unsetenv(name: cstr) -> int32
 
-func extern getcwd(buf: cstr, size: int) -> *int8
+func extern getcwd(buf: cstr, size: int) -> Pointer<int8>
 
 func extern chdir(path: cstr) -> int32
 
 func extern getpid() -> int32
 
-func extern uname(buf: *int8) -> int32
+func extern uname(buf: Pointer<int8>) -> int32
 
 func extern gethostname(buf: cstr, size: int) -> int32
 
 func extern sysconf(name: int32) -> int
 
-func extern popen(command: cstr, mode: cstr) -> *int8
+func extern popen(command: cstr, mode: cstr) -> Pointer<int8>
 
-func extern pclose(stream: *int8) -> int32
+func extern pclose(stream: Pointer<int8>) -> int32
 
 func extern system(command: cstr) -> int32
 
-func extern fread(dest: cstr, size: int, count: int, stream: *int8) -> int
+func extern fread(dest: cstr, size: int, count: int, stream: Pointer<int8>) -> int
 
-func extern free(ptr: *int8)
+func extern free(ptr: Pointer<int8>)
 
 func extern isatty(fd: int32) -> int32
 
 func extern strerror(code: int32) -> cstr
 
 // errno's address: `__error` on macOS, `__errno_location` on Linux and WebAssembly.
-func extern __error() -> *int32
+func extern __error() -> Pointer<int32>
 
-func extern __errno_location() -> *int32
+func extern __errno_location() -> Pointer<int32>
 
 /**
  * A request to the operating system that failed: `message()` reads "cannot change directory to
@@ -72,9 +72,9 @@ export class OsError impl Error, Display {
 func lastError(operation: str) -> OsError {
   var code: int32 = 0
   if target.os == OS.MacOS {
-    code = *__error()
+    code = (__error()).pointee
   } else {
-    code = *__errno_location()
+    code = (__errno_location()).pointee
   }
   return OsError(operation, str(strerror(code)))
 }
@@ -181,7 +181,7 @@ export func cwd() -> str {
   var buf: cstr = calloc(4096, 1) as cstr
   getcwd(buf, 4096)
   let out = str(buf)
-  free(buf as *int8)
+  free(buf as Pointer<int8>)
   return out
 }
 
@@ -271,7 +271,7 @@ export func hostname() -> str {
   var buf: cstr = calloc(256, 1) as cstr
   gethostname(buf, 255)
   let out = str(buf)
-  free(buf as *int8)
+  free(buf as Pointer<int8>)
   return out
 }
 
@@ -377,7 +377,7 @@ export func run(command: str) -> ProcessResult {
     }
     out += str(buf, got)
   }
-  free(buf as *int8)
+  free(buf as Pointer<int8>)
   return ProcessResult(exitCode(pclose(stream)), out)
 }
 
