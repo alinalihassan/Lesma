@@ -43,8 +43,6 @@ struct DocNode {
 [[nodiscard]] auto join(const Doc& separator, const std::vector<Doc>& docs) -> Doc;
 [[nodiscard]] auto layout(const Doc& doc, int width) -> std::string;
 [[nodiscard]] auto append(const Doc& lhs, const Doc& rhs) -> Doc;
-/** Whether \p doc always takes more than one line (it holds a hard line). */
-[[nodiscard]] auto containsHardLine(const Doc& doc) -> bool;
 
 inline auto operator+(const Doc& lhs, const Doc& rhs) -> Doc { return append(lhs, rhs); }
 

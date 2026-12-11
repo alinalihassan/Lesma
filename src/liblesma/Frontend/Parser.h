@@ -478,8 +478,6 @@ private:
   auto parseMatchExpr() -> std::unique_ptr<Expression>;
   auto parseMatchPattern() -> MatchPattern;
   auto parseBlockExpr() -> std::unique_ptr<Expression>;
-  /** `unsafe { ... }`: a block expression whose code may use raw pointers. */
-  auto parseUnsafeBlock() -> std::unique_ptr<Expression>;
   auto parseStringInterpolation() -> std::unique_ptr<Expression>;
   auto parseLambda() -> std::unique_ptr<Expression>;
   auto parseFunctionCall() -> std::unique_ptr<Expression>;

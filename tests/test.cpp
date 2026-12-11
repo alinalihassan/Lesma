@@ -1175,34 +1175,6 @@ TEST(ParserTests, ParsesNewlineBeforeClosersWithoutTrailingComma) {
   }
 }
 
-TEST(ParserTests, UnsafeBlockIsAStatementOrAValue) {
-  // `unsafe { ... }` is a block expression: a statement of its own (even when it assigns), a
-  // value, and the value of an enclosing block when it ends one.
-  ParsedSource const parsed = parseSource("unsafe { p.pointee = 7 }\n"
-                                          "let v = unsafe { p[0] }\n"
-                                          "unsafe {\n  let a = 1\n  unsafe { p[a] = 2 }\n}\n");
-  auto children = parsed.statements();
-  ASSERT_EQ(children.size(), 3);
-  auto const* statement = llvm::dyn_cast<ExpressionStatement>(children[0]);
-  ASSERT_NE(statement, nullptr);
-  auto const* block = llvm::dyn_cast<BlockExpr>(statement->getExpression());
-  ASSERT_NE(block, nullptr);
-  EXPECT_TRUE(block->isUnsafe());
-  EXPECT_NE(llvm::dyn_cast<Assignment>(block->getBody()->getChildren()[0]), nullptr);
-  auto const* decl = llvm::dyn_cast<VarDecl>(children[1]);
-  ASSERT_NE(decl, nullptr);
-  auto const* value = llvm::dyn_cast<BlockExpr>(decl->getValue());
-  ASSERT_NE(value, nullptr);
-  EXPECT_TRUE(value->isUnsafe());
-  EXPECT_NE(value->getTailExpr(), nullptr);
-  auto const* outer =
-      llvm::dyn_cast<BlockExpr>(llvm::cast<ExpressionStatement>(children[2])->getExpression());
-  ASSERT_NE(outer, nullptr);
-  auto const* inner = llvm::dyn_cast_if_present<BlockExpr>(outer->getTailExpr());
-  ASSERT_NE(inner, nullptr);
-  EXPECT_TRUE(inner->isUnsafe());
-}
-
 TEST(FormatterTests, FormatFilePreservesCommentsAndIsIdempotent) {
   std::filesystem::path const path =
       std::filesystem::temp_directory_path() / "lesma_fmt_preserves_comments.les";
@@ -1500,7 +1472,7 @@ TEST(FormatterTests, FormatSourcePreservesNullCoalescingAssignment) {
 }
 
 TEST(FormatterTests, FormatSourcePreservesAddressOfUnaryOperator) {
-  std::string const formatted = format("var x = 1\nlet p: Pointer<int> = unsafe { &x }\n");
+  std::string const formatted = format("var x = 1\nlet p: Pointer<int> = &x\n");
   EXPECT_NE(formatted.find("&x"), std::string::npos);
   EXPECT_EQ(formatted.find("?x"), std::string::npos);
 }

@@ -770,7 +770,6 @@ auto Typechecker::checkWithBoundTypeParameters(
   llvm::SaveAndRestore<decltype(functionScopeStack)> const savedFunctionScopes(functionScopeStack,
                                                                                {});
   llvm::SaveAndRestore<bool> const savedTopLevel(inTopLevel, true);
-  llvm::SaveAndRestore<unsigned> const savedUnsafe(unsafeDepth, 0U);
   llvm::SaveAndRestore<bool> const savedPass(declarationPass, false);
   llvm::SaveAndRestore<bool> const savedChecking(checkingInstantiation, true);
   llvm::SaveAndRestore<const SymbolTable::TraitBoundJudge*> const judging(
@@ -861,7 +860,6 @@ auto Typechecker::checkLambdaInstantiation(const LambdaExpr* node,
       functionScopeStack, context.functionScopes);
   llvm::SaveAndRestore<decltype(lambdaStack)> const savedLambdas(lambdaStack, context.lambdas);
   llvm::SaveAndRestore<bool> const savedTopLevel(inTopLevel, context.inTopLevel);
-  llvm::SaveAndRestore<unsigned> const savedUnsafe(unsafeDepth, context.unsafeDepth);
   llvm::SaveAndRestore<Type*> const savedClass(currentClassType, context.classType);
   llvm::SaveAndRestore<Type*> const savedEnum(currentEnumType, context.enumType);
   llvm::SaveAndRestore<decltype(currentGenericTypes)> const savedGenerics(currentGenericTypes,

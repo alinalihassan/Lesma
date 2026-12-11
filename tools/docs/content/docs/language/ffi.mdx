@@ -143,30 +143,24 @@ not use them. If the library is not installed, the program fails with
 ## Pointers
 
 `Pointer<T>` is a raw pointer to a `T`, which must be plain data: an integer, a `float`, a `bool`,
-a `cstr` or another pointer. Making, passing, storing and casting pointers is ordinary code. Using
-the memory behind one is not, since nothing checks that it is there: `p.pointee` (the value `p`
-points at) and `p[i]` (the `i`-th value from there, counted in `T`s), read or written, go inside an
-`unsafe` block, and so does `&x` as a value (a pointer to the variable `x`):
+a `cstr` or another pointer. `&x` is a pointer to the variable `x`, `p.pointee` is the value `p`
+points at and `p[i]` the `i`-th value from there, counted in `T`s; both can be read and written:
 
 ```les
 var x = 5
-let p: Pointer<int> = unsafe { &x }
-unsafe {
-  p.pointee = 7
-  p.pointee += 3
-}
+let p: Pointer<int> = &x
+p.pointee = 7
+p.pointee += 3
 print(x)
 
-let pp = unsafe { &p }
-print(unsafe { pp.pointee.pointee })
+let pp = &p
+print(pp.pointee.pointee)
 ```
 
-An `unsafe` block is a statement, or a value: its last expression, as in `unsafe { p.pointee }`. It
-covers the code written inside it, lambdas included, but not the functions that code calls: a
-function that reads through a pointer has an `unsafe` block of its own.
+Nothing checks that the memory behind a pointer is still there, or that `p[i]` stays inside it (see
+[Safety](#safety)).
 
-The usual use of `&x` is a C function that returns a second result through a pointer argument.
-`&x` written as a call's argument needs no `unsafe`:
+The usual use of `&x` is a C function that returns a second result through a pointer argument:
 
 ```les
 func extern strtol(text: cstr, end: Pointer<int>, base: int32) -> int
@@ -188,7 +182,7 @@ is needed, as an integer.
 `&x` written as an argument is the same `&x` that an [`inout` parameter](/docs/language/functions#inout-parameters)
 takes, so `x` must be a `var` (or a field or element an assignment could change). For your own
 functions, declare an `inout` parameter rather than a pointer: it works for every type, strings,
-lists and objects included, needs no `unsafe`, and the function cannot keep the address.
+lists and objects included, and the function cannot keep the address.
 
 ### Casts and raw memory
 
@@ -205,13 +199,11 @@ let count = 4
 let squares = malloc(count * 8) as Pointer<int>
 
 var total = 0
-unsafe {
-  for i in range(count) {
-    squares[i] = i * i
-  }
-  for i in range(count) {
-    total += squares[i]
-  }
+for i in range(count) {
+  squares[i] = i * i
+}
+for i in range(count) {
+  total += squares[i]
 }
 print(total)
 free(squares as Pointer<int8>)
@@ -254,7 +246,7 @@ cannot be passed to a C function" when it tries.
 
 ## Safety
 
-Inside `func extern` calls and `unsafe` blocks, the compiler's guarantees stop. You are
+In `func extern` calls and through raw pointers, the compiler's guarantees stop. You are
 responsible for:
 
 - Matching each declaration to the real C prototype, sizes and signedness included.

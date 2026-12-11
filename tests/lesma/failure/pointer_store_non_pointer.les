@@ -1,5 +1,3 @@
 // `.pointee` on the left of `=` needs a pointer.
 var n = 1
-unsafe {
-  n.pointee = 2
-}
+n.pointee = 2

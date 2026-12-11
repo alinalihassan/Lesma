@@ -12,7 +12,7 @@ if box.ptr is not Pointer<int> {
   exit(1)
 }
 var other = 77
-box.ptr = unsafe { &other }
+box.ptr = &other
 if box.ptr is not Pointer<int> {
   exit(1)
 }

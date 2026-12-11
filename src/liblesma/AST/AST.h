@@ -1496,15 +1496,10 @@ class BlockExpr : public Node<BlockExpr, Expression, ASTKind::BlockExpr> {
   std::unique_ptr<Compound> body;
   std::unique_ptr<Expression> tailExpr;
   mutable Type* resolvedType = nullptr;
-  /** `unsafe { ... }`: code that may read and write through raw pointers. */
-  bool unsafe = false;
 
 public:
   BlockExpr(llvm::SMRange loc, std::unique_ptr<Compound> body, std::unique_ptr<Expression> tailExpr)
       : Node(loc), body(std::move(body)), tailExpr(std::move(tailExpr)) {}
-
-  [[nodiscard]] auto isUnsafe() const -> bool { return unsafe; }
-  auto markUnsafe() -> void { unsafe = true; }
 
   [[nodiscard]] auto getBody() const -> Compound* { return body.get(); }
   [[nodiscard]] auto getTailExpr() const -> Expression* { return tailExpr.get(); }

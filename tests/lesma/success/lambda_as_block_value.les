@@ -1,0 +1,14 @@
+// A lambda can be the value a block ends in, here a match arm's.
+func scaler(kind: int) -> func(int) -> int {
+  return match kind {
+    1 => {
+      let factor = 10
+      func(i: int) -> int => i * factor
+    }
+    _ => func(i: int) -> int => i
+  }
+}
+
+if scaler(1)(3) != 30 or scaler(2)(3) != 3 {
+  exit(1)
+}

@@ -2,8 +2,8 @@
 var intValue = 1
 var floatValue = 1.0
 
-let intPtr: Pointer<int> = unsafe { &intValue }
-let floatPtr: Pointer<float> = unsafe { &floatValue }
+let intPtr: Pointer<int> = &intValue
+let floatPtr: Pointer<float> = &floatValue
 
 if intPtr == floatPtr {
   let error = true

@@ -703,15 +703,6 @@ private:
       }
       lines.push_back(formatExpression(block->getTailExpr()));
     }
-    if (block->isUnsafe()) {
-      Doc body = docs(std::move(lines));
-      if (isNilDoc(body) || lesma::pretty::containsHardLine(body)) {
-        return docs({docText("unsafe "), braced(body)});
-      }
-      // One line of code: `unsafe { p.pointee }` when it fits.
-      return docGroup(docs({docText("unsafe {"), docNest(INDENT_WIDTH, docs({softLine(), body})),
-                            softLine(), docText("}")}));
-    }
     return braced(docs(std::move(lines)));
   }
 

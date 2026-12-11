@@ -1,4 +1,4 @@
-// Raw pointer casts, and `&x` on plain variables: for C out-parameters, and as a value in `unsafe`.
+// Raw pointer casts, and `&x` on plain variables: for C out-parameters, and as a value.
 func extern strtod(s: cstr, end: Pointer<int>) -> float
 
 func extern memcpy(dest: cstr, src: cstr, n: int) -> cstr
@@ -11,23 +11,21 @@ if value != 2.5 or end - text.cstr() as int != 3 {
 }
 var buf = calloc(16, 1)
 var seven: int = 7
-memcpy((buf as int + 8) as cstr, unsafe { &seven } as cstr, 8)
+memcpy((buf as int + 8) as cstr, &seven as cstr, 8)
 let second = (buf as int + 8) as Pointer<int>
 let low = buf as Pointer<int32>
-unsafe {
-  if second.pointee != 7 {
-    exit(2)
-  }
-  if low.pointee as int != 0 {
-    exit(3)
-  }
+if second.pointee != 7 {
+  exit(2)
+}
+if low.pointee as int != 0 {
+  exit(3)
 }
 let nothing = 0 as Pointer<int8>
 if nothing as int != 0 {
   exit(4)
 }
 var flag: bool = false
-let flagPtr = unsafe { &flag }
+let flagPtr = &flag
 if flagPtr is not Pointer<bool> {
   exit(5)
 }

@@ -826,25 +826,10 @@ auto Parser::parseBlockExpr() -> std::unique_ptr<Expression> {
   return std::make_unique<BlockExpr>(span, std::move(body), std::move(tailExpr));
 }
 
-auto Parser::parseUnsafeBlock() -> std::unique_ptr<Expression> {
-  auto* keyword = consume(TokenType::UNSAFE);
-  if (!check(TokenType::LEFT_BRACE)) {
-    error(keyword, "Expected '{' after `unsafe`");
-  }
-  std::unique_ptr<Expression> tailExpr;
-  auto body = parseBlock(&tailExpr);
-  llvm::SMRange const span{keyword->getStart(), body->getEnd()};
-  auto block = std::make_unique<BlockExpr>(span, std::move(body), std::move(tailExpr));
-  block->markUnsafe();
-  return block;
-}
-
 auto Parser::parseTerm() -> std::unique_ptr<Expression> {
   switch (peek()->type) {
   case TokenType::MATCH:
     return parseMatchExpr();
-  case TokenType::UNSAFE:
-    return parseUnsafeBlock();
   case TokenType::FUNC: {
     size_t i = 1;
     while (check(TokenType::NEWLINE, i)) {
@@ -1787,12 +1772,6 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
   if (check(TokenType::TRY) && tryStatementAssigns()) {
     return parseTryAssignment();
   }
-  if (check(TokenType::UNSAFE)) {
-    // A statement of its own, even when its block assigns: `unsafe { p.pointee = 1 }`.
-    auto block = parseUnsafeBlock();
-    consumeNewlineOrBlockEnd();
-    return std::make_unique<ExpressionStatement>(block->getSpan(), std::move(block));
-  }
   if (lineHasAssignmentOperatorAt(0)) {
     return parseAssignment();
   }
@@ -1842,9 +1821,7 @@ auto Parser::parseBlock(std::unique_ptr<Expression>* tailExpr) -> std::unique_pt
       break;
     }
     try {
-      // An `unsafe { ... }` is an expression wherever its block assigns, so a block may end in it.
-      if (tailExpr == nullptr || startsStatement() ||
-          (lineHasAssignmentOperatorAt(0) && !check(TokenType::UNSAFE))) {
+      if (tailExpr == nullptr || startsStatement() || lineHasAssignmentOperatorAt(0)) {
         appendStatement(statements, parseStatement(false));
         continue;
       }

@@ -1607,7 +1607,6 @@ auto Typechecker::declareParameterSymbols(const std::vector<Parameter*>& params,
 
 auto Typechecker::visit(const FuncDecl* node) -> void {
   auto savedGenerics = currentGenericTypes;
-  llvm::SaveAndRestore<unsigned> const savedUnsafe(unsafeDepth, 0U);
   // Set for the declaration checkInstantiation asked for, not for functions declared in its body.
   FunctionInstantiation* const instantiation = instantiating;
   SymbolTable* const genericScope = enterGenericParamScope(node->getGenericParamDecls());
@@ -2363,7 +2362,6 @@ auto Typechecker::checkStoreThroughPointer(const Assignment* node, const Express
     throw TypeCheckError(span, "Storing through a pointer requires a `Pointer<T>`, got {}",
                          pointerType != nullptr ? pointerType->toString() : "void");
   }
-  requireUnsafe(span, "Writing through a pointer");
   // Raw memory holds plain values: a managed value (str, list, class, ...) stored there would
   // escape reference counting.
   Type* targetType = pointerType->getElementType();
@@ -2470,7 +2468,6 @@ auto Typechecker::visit(const LambdaExpr* node) -> ExprResult {
         .genericTypes = currentGenericTypes,
         .traitBounds = currentGenericParamTraitBounds,
         .boundTypeParameters = boundTypeParameters,
-        .unsafeDepth = unsafeDepth,
     };
     enterGenericParamScope(node->getGenericParamDecls());
   }
@@ -2833,7 +2830,6 @@ auto Typechecker::visit(const SubscriptOp* node) -> ExprResult {
     elementType = fields[*idx]->type;
   } else if (baseType != nullptr && baseType->is(BaseType::TY_PTR) && baseType->isRawPointer()) {
     requireIntIndex("Pointer"); // `p[i]`: the i-th value from where `p` points
-    requireUnsafe(node->getSpan(), "Reading through a pointer");
     elementType = baseType->getElementType();
   } else if (baseType != nullptr && baseType->is(BaseType::TY_ARRAY) &&
              baseType->getElementType() != nullptr) {
@@ -3091,15 +3087,7 @@ auto Typechecker::visit(const MatchExpr* node) -> ExprResult {
   return ExprResult::of(matchResultType);
 }
 
-auto Typechecker::requireUnsafe(llvm::SMRange span, std::string_view what) -> void {
-  if (unsafeDepth == 0U && !mainFileIsStdlib()) {
-    throw TypeCheckError(span, "{} is unsafe: write it inside an `unsafe {{ ... }}` block", what);
-  }
-}
-
 auto Typechecker::visit(const BlockExpr* node) -> ExprResult {
-  llvm::SaveAndRestore<unsigned> const savedUnsafe(unsafeDepth,
-                                                   unsafeDepth + (node->isUnsafe() ? 1U : 0U));
   if (node->getBody() != nullptr) {
     // Only the tail expression produces the block's value: the statements before it (a `for`
     // iterable, a `let` initializer) must not be checked against the match's expected type.
@@ -3180,7 +3168,6 @@ auto Typechecker::visit(const UnaryOp* node) -> ExprResult {
     }
     // `&x` as a value: a pointer to the variable. Whatever is written through it is an assignment
     // to the variable.
-    requireUnsafe(node->getSpan(), "A pointer to a variable (`&x` outside a call's arguments)");
     if (!isPlainPointee(operand) && !mainFileIsStdlib()) {
       throw TypeCheckError(node->getSpan(),
                            "A pointer points at plain data (a number, a `bool`, a `cstr` or "

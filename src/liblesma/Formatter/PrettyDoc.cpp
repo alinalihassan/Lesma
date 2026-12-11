@@ -133,21 +133,6 @@ auto ifBreak(std::string breakText, std::string flatText) -> Doc {
 
 auto hardLine() -> Doc { return makeNode(DocKind::HardLine); }
 
-auto containsHardLine(const Doc& doc) -> bool {
-  if (doc.node == nullptr) {
-    return false;
-  }
-  if (doc.node->kind == DocKind::HardLine) {
-    return true;
-  }
-  for (const Doc& child : doc.node->children) {
-    if (containsHardLine(child)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 auto concat(std::vector<Doc> docs) -> Doc {
   std::vector<Doc> flattened;
   flattened.reserve(docs.size());

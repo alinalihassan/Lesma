@@ -2456,7 +2456,6 @@ auto Typechecker::visitDotOp(const DotOp* node) -> ExprResult {
   }
   rejectExplicitDeinitCall(node);
   if (Type* pointee = pointeeOfPointerAccess(node, base)) {
-    requireUnsafe(node->getSpan(), "Reading through a pointer");
     return ExprResult::of(pointee); // `p.pointee`
   }
   base = pointeeOrSelf(base);

@@ -1,10 +1,10 @@
-// `&x` as a value is a `Pointer<T>` to the variable, made inside `unsafe`.
+// `&x` as a value is a `Pointer<T>` to the variable.
 var x = 5
-let x_ptr: Pointer<int> = unsafe { &x }
+let x_ptr: Pointer<int> = &x
 if x_ptr is not Pointer<int> {
   exit(1)
 }
 x = 7
-if unsafe { x_ptr.pointee } != 7 {
+if x_ptr.pointee != 7 {
   exit(1)
 }
