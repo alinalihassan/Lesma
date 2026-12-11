@@ -1,0 +1,17 @@
+// An `export extension` gives its methods to every module that imports this one.
+export extension int {
+  func squared() -> int {
+    return self * self
+  }
+}
+
+// A plain `extension` is this module's own: importers do not see `cubed`.
+extension int {
+  func cubed() -> int {
+    return self * self * self
+  }
+}
+
+export func cube(n: int) -> int {
+  return n.cubed()
+}

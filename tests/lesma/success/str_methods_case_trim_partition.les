@@ -1,0 +1,29 @@
+// The string methods modelled on Python, Swift, Kotlin and TypeScript.
+func check(ok: bool, code: int) {
+  if not ok {
+    exit(code)
+  }
+}
+
+check("hELLO wORLD".capitalize() == "Hello world" and "".capitalize() == "", 1)
+check("ABC 1".isUpper() and not "AbC".isUpper() and not "123".isUpper(), 2)
+check("abc 1".isLower() and not "aBc".isLower() and not "".isLower(), 3)
+check("  \t\n".isBlank() and "".isBlank() and not " x ".isBlank(), 4)
+check("plain".isAscii() and not "café".isAscii(), 5)
+check("--a-b--".trim("-") == "a-b" and "xxhixx".trimStart("x") == "hixx", 6)
+check("path///".trimEnd("/") == "path" and "abc".trim("") == "abc", 7)
+check("hi".center(6, "*") == "**hi**" and "hi".center(5, "*") == "*hi**", 8)
+check("long".center(2, "*") == "long", 9)
+check("a-b-c".replaceFirst("-", "+") == "a+b-c" and "abc".replaceFirst("x", "y") == "abc", 10)
+let key, sep, rest = "name=Ada=Lovelace".partition("=")
+check(key == "name" and sep == "=" and rest == "Ada=Lovelace", 11)
+let whole, none, after = "no separator".partition("=")
+check(whole == "no separator" and none == "" and after == "", 12)
+check("Hello".equalsIgnoreCase("hELLO") and not "Hello".equalsIgnoreCase("Help"), 13)
+check("apple".compare("banana") == -1 and "b".compare("a") == 1 and "a".compare("a") == 0, 14)
+check(
+  ["pear", "Apple", "fig"]
+    .sorted(func(a: str, b: str) -> bool => a.toLower().compare(b.toLower()) < 0)
+    == ["Apple", "fig", "pear"],
+  15,
+)

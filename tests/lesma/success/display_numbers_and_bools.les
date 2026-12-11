@@ -1,0 +1,36 @@
+// Every number type and `bool` is `Display`: a `T: Display` takes one, and `value.str()` is its
+// text (the prelude's extension for `int`, `float` and `bool`, interpolation's for the others).
+func describe<T: Display>(value: T) -> str {
+  return "<" + value.str() + ">"
+}
+
+class Labeled<T: Display> {
+  var value: T
+
+  func label() -> str {
+    return "Labeled(${self.value.str()})"
+  }
+}
+
+func check(ok: bool, code: int) {
+  if not ok {
+    exit(code)
+  }
+}
+
+let small: int8 = -3
+let byte: uint8 = 200
+let wide: uint64 = 18446744073709551615
+let single: float32 = 0.5
+check(describe(12) == "<12>" and describe(-1.25) == "<-1.25>", 1)
+check(describe(true) == "<true>" and describe(false) == "<false>", 2)
+check(describe(small) == "<-3>" and describe(byte) == "<200>", 3)
+check(describe(wide) == "<18446744073709551615>" and describe(single) == "<0.5>", 4)
+check(byte.str() == "200" and small.str() == "-3" and single.str() == "0.5", 5)
+check(Labeled(7).label() == "Labeled(7)" and Labeled(byte).label() == "Labeled(200)", 6)
+
+// The prelude's `print<T: Display>(value: T?)` takes optional numbers of every width.
+let maybe: int16? = 9
+print(maybe)
+let none: uint32? = null
+print(none)

@@ -1,0 +1,27 @@
+// `operator []` and `operator []=` may take several indices: `grid[row, col]`.
+class Grid {
+  var width: int
+  var cells: list<int>
+
+  func operator [](row: int, col: int) -> int {
+    return self.cells[row * self.width + col]
+  }
+  func operator []=(row: int, col: int, value: int) {
+    self.cells[row * self.width + col] = value
+  }
+  // A row's cells from a slice of columns.
+  func operator [](row: int, cols: Slice) -> list<int> {
+    return self.cells[row * self.width:(row + 1) * self.width][cols]
+  }
+}
+
+var grid = Grid(3, list.filled(9, 0))
+grid[1, 2] = 5
+grid[1, 2] += 2
+grid[2, 0] = grid[1, 2] * 2
+if grid[1, 2] != 7 or grid[2, 0] != 14 or grid.cells[5] != 7 {
+  exit(1)
+}
+if grid[1, :] != [0, 0, 7] or grid[2, ::-1] != [0, 0, 14] {
+  exit(2)
+}

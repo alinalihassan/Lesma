@@ -107,6 +107,10 @@ public:
   static constexpr std::string_view ASYNC_MODULE_ALIAS = "__async";
   /** The alias the `test` module has in the main unit of a `lesma test` program. */
   static constexpr std::string_view TEST_MODULE_ALIAS = "__test";
+  /** The prelude function a slice in a subscript calls (`a[1:3]` is `a[__slice(1, 3, null)]`). */
+  static constexpr std::string_view SLICE_FUNCTION = "__slice";
+  /** Starts an extension (`extension int { ... }`) where a declaration may start. */
+  static constexpr std::string_view EXTENSION_KEYWORD = "extension";
   /** The name a unit with `@derive(Json)` imports the `json` module under. */
   static constexpr std::string_view JSON_MODULE_ALIAS = "__json";
   /** The hidden loop variable of `for k, v in xs`, which the names take apart. */
@@ -197,6 +201,8 @@ private:
   unsigned short pendingTypeArgClosers = 0;
   bool inClass = false;
   bool inEnum = false;
+  /** In an extension's body (methods of a built-in type). */
+  bool inExtension = false;
   bool skipFunctionBodies = false;
   /** Keep the source's syntax where the parser otherwise rewrites it (parseWithTrivia: the
    *  formatter prints what was written): `async func` and `await` (FuncDecl::isAsync, a UnaryOp)
@@ -226,7 +232,7 @@ private:
   std::vector<std::unique_ptr<FuncDecl>> trailingMethods;
   /** Decorated functions so far: each one's hidden names end in its number. */
   unsigned decoratedFunctionCount = 0;
-  /** The class or enum whose members are being parsed. */
+  /** The class, enum or extension type whose members are being parsed. */
   std::string enclosingTypeName;
   /** Function bodies (declarations and lambdas) the parser is inside. */
   unsigned functionDepth = 0;
@@ -262,6 +268,8 @@ private:
 
   auto parseCompound() -> std::unique_ptr<Compound>;
   /** `func` or `async func` starting a declaration. */
+  /** At `extension int {`: the contextual keyword, then a type. */
+  auto atExtensionDeclaration() -> bool;
   auto atFunctionDeclaration() -> bool;
   /** `async func f(a: A) -> R { body }` is the coroutine
    *  `func f(a: A) -> Task<R> { let __task = Task<R>(); __coro_begin(__task); body }` on the
@@ -409,6 +417,9 @@ private:
   auto parseIgnoredTypeArgList() -> void;
   auto parseTraitMethodDeclaration() -> std::unique_ptr<FuncDecl>;
   auto parseEnum() -> std::unique_ptr<Statement>;
+  auto parseExtension() -> std::unique_ptr<Statement>;
+  /** One index of `a[...]`: an expression, or a slice `start:end:step` (each part optional). */
+  auto parseSubscriptIndex() -> std::unique_ptr<Expression>;
   auto parseStatement(bool isTopLevel) -> std::unique_ptr<Statement>;
   auto parseIf() -> std::unique_ptr<Statement>;
   auto parseWhile() -> std::unique_ptr<Statement>;

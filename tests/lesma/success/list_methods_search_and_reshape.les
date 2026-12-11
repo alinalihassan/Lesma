@@ -1,0 +1,50 @@
+// The list methods modelled on Swift, Python, TypeScript and Kotlin: searching from the end,
+// counting and extremes, joining, reshaping (chunks, zip, enumerated, flatMap, take/drop,
+// partition, groupBy) and removing in place.
+func check(ok: bool, code: int) {
+  if not ok {
+    exit(code)
+  }
+}
+
+let xs = [3, 1, 4, 1, 5, 9, 2, 6]
+check(xs.lastIndexOf(1) == 3 and xs.lastIndexOf(7) == null, 1)
+check(xs.findLast(func(n: int) -> bool => n < 3) == 2, 2)
+check(xs.findLastIndex(func(n: int) -> bool => n > 4) == 7, 3)
+check(xs.findLast(func(n: int) -> bool => n > 100) == null, 4)
+check(xs.countWhere(func(n: int) -> bool => n % 2 == 1) == 5 and xs.count(1) == 2, 5)
+check(xs.min() == 1 and xs.max() == 9, 6)
+let none: list<int> = []
+check(none.min() == null and none.max() == null, 7)
+check(["pear", "fig", "apple"].min() == "apple", 8)
+
+check(xs.join(", ") == "3, 1, 4, 1, 5, 9, 2, 6" and ["a", "b"].join("-") == "a-b", 10)
+check(none.join(",") == "", 11)
+check(xs.unique() == [3, 1, 4, 5, 9, 2, 6], 12)
+check([1, 2, 3, 4, 5].chunks(2) == [[1, 2], [3, 4], [5]], 13)
+check(none.chunks(3).len() == 0, 14)
+
+let pairs = [1, 2, 3].zip(["a", "b"])
+check(pairs.len() == 2 and pairs[0][0] == 1 and pairs[1][1] == "b", 20)
+let indexed = ["x", "y"].enumerated()
+check(indexed[1][0] == 1 and indexed[1][1] == "y", 21)
+check([1, 2, 3].flatMap(func(n: int) -> list<int> => [n, n * 10]) == [1, 10, 2, 20, 3, 30], 22)
+
+check(xs.take(3) == [3, 1, 4] and xs.take(0) == [] and xs.take(100) == xs, 30)
+check(xs.drop(6) == [2, 6] and xs.drop(0) == xs and xs.drop(100) == [], 31)
+check(xs.takeWhile(func(n: int) -> bool => n != 5) == [3, 1, 4, 1], 32)
+check(xs.dropWhile(func(n: int) -> bool => n != 5) == [5, 9, 2, 6], 33)
+let odd, even = xs.partition(func(n: int) -> bool => n % 2 == 1)
+check(odd == [3, 1, 1, 5, 9] and even == [4, 2, 6], 34)
+
+let words = ["apple", "bean", "avocado", "corn", "beet"]
+let byLetter = words.groupBy(func(w: str) -> str => w[0])
+check(byLetter.keys() == ["a", "b", "c"], 40)
+check(byLetter["a"] == ["apple", "avocado"] and byLetter["b"] == ["bean", "beet"], 41)
+
+var ys = [1, 2, 3, 4, 5, 6]
+ys.swap(0, 5)
+check(ys == [6, 2, 3, 4, 5, 1], 50)
+check(ys.removeAll(func(n: int) -> bool => n % 2 == 0) == 3 and ys == [3, 5, 1], 51)
+check(ys.startsWith([3, 5]) and not ys.startsWith([5]) and ys.startsWith([]), 52)
+check(ys.endsWith([5, 1]) and not ys.endsWith([1, 2, 3, 5, 1]), 53)

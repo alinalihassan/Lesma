@@ -39,7 +39,7 @@ print(colors.last())
 print(colors.isEmpty())
 ```
 
-Negative indexes do not count from the end in `xs[i]`; use `xs[xs.len() - 1]` or `last()`.
+Negative indexes do not count from the end in `xs[i]`; use `xs[xs.len() - 1]` or `last()`. A slice does count them: `xs[-1:]` is a list holding the last element (see [Slicing](#slicing)).
 
 ## Adding and removing
 
@@ -90,13 +90,32 @@ print(rolls.indexOf(1))
 print(rolls.count(2))
 ```
 
-To search by a condition rather than by value, pass a function. `find` returns the first matching element (or `null`), `some` whether any element matches, and `every` whether all of them do:
+`indexOf(v, start)` looks from position `start` on:
+
+```les
+let rolls = [4, 2, 6, 2, 5]
+print(rolls.indexOf(2, 2))
+```
+
+To search by a condition rather than by value, pass a function. `find` returns the first matching element (or `null`), `findIndex` its position, `some` whether any element matches, and `every` whether all of them do:
 
 ```les
 let rolls = [4, 2, 6, 2, 5]
 print(rolls.find(func(n: int) -> bool => n > 4))
+print(rolls.findIndex(func(n: int) -> bool => n > 4))
 print(rolls.some(func(n: int) -> bool => n == 1))
 print(rolls.every(func(n: int) -> bool => n >= 1 and n <= 6))
+```
+
+`lastIndexOf`, `findLast` and `findLastIndex` search from the end. `countWhere` counts the elements a function accepts, and `min()` and `max()` give the smallest and largest element by `<` (`null` for an empty list):
+
+```les
+let rolls = [4, 2, 6, 2, 5]
+print(rolls.lastIndexOf(2))
+print(rolls.findLast(func(n: int) -> bool => n < 5))
+print(rolls.countWhere(func(n: int) -> bool => n % 2 == 0))
+print(rolls.min())
+print(rolls.max())
 ```
 
 ## Sorting and reversing
@@ -120,15 +139,19 @@ The methods that compare elements use the element type's operators: `contains`, 
 
 ## Slicing
 
-`slice(start, end)` returns a new list of the elements from `start` up to, but not including, `end`. Negative positions count from the end and out-of-range positions are clamped. `slice(start)` goes to the end:
+`xs[start:end]` is a new list of the elements from `start` up to, but not including, `end`, as in Python. Either end may be left out, negative positions count from the end, and out-of-range positions are clamped. A third part is a step: `xs[::2]` takes every second element and `xs[::-1]` walks backwards, giving a reversed copy. A step of 0 stops the program:
 
 ```les
 let letters = ["a", "b", "c", "d", "e"]
-print(letters.slice(1, 3))
-print(letters.slice(2))
-print(letters.slice(-2))
-print(letters.slice(0, 100))
+print(letters[1:3])
+print(letters[2:])
+print(letters[-2:])
+print(letters[0:100])
+print(letters[::2])
+print(letters[::-1])
 ```
+
+The methods `slice(start, end)`, `slice(start)` and `slice(start, end, step)` do the same. Your own classes can take slices too: see [Operators](/docs/language/classes#indexing).
 
 ## Transforming
 
@@ -145,6 +168,55 @@ print(total)
 cheap.forEach(func(p: int) {
   print("cheap: ${p}")
 })
+```
+
+`join(sep)` writes the elements as text with `sep` between them. `flatMap` maps each element to a list and joins the lists, and `unique()` drops repeats, keeping each element where it first appears:
+
+```les
+let tags = [["a", "b"], ["b", "c"]]
+let all = tags.flatMap(func(t: list<str>) -> list<str> => t)
+print(all.unique().join(", "))
+print([1, 2, 3].join(" + "))
+```
+
+### Splitting and combining
+
+```les
+let scores = [72, 95, 58, 81, 64, 99, 70]
+print(scores.take(3))
+print(scores.drop(5))
+print(scores.chunks(3))
+print(scores.takeWhile(func(s: int) -> bool => s != 58))
+let passed, failed = scores.partition(func(s: int) -> bool => s >= 65)
+print(passed)
+print(failed)
+for pair in ["Ada", "Alan"].zip([1815, 1912]) {
+  print("${pair[0]} was born in ${pair[1]}")
+}
+for entry in ["x", "y"].enumerated() {
+  print("${entry[0]}: ${entry[1]}")
+}
+```
+
+`groupBy` sorts the elements into lists by a key, in a dict whose keys keep the order they first appear in:
+
+```les
+let words = ["apple", "bean", "avocado", "corn", "beet"]
+let byLetter = words.groupBy(func(w: str) -> str => w[0])
+print(byLetter["a"])
+print(byLetter.keys())
+```
+
+### Changing a list in place
+
+`swap(i, j)` exchanges two elements, and `removeAll(pred)` removes every element a function accepts and says how many it removed:
+
+```les
+var queue = [5, 8, 1, 9, 4]
+queue.swap(0, 4)
+print(queue)
+print(queue.removeAll(func(n: int) -> bool => n > 6))
+print(queue)
 ```
 
 ## Lists are shared
@@ -367,13 +439,28 @@ print(grid)
 | `remove(v)` | Remove the first element equal to `v`; whether one was found |
 | `clear()` | Remove every element |
 | `contains(v)`, `indexOf(v)`, `count(v)` | Search by `==`; `indexOf` returns `int?` |
+| `indexOf(v, start)` | Position of the first element equal to `v` at `start` or after, as `int?` |
 | `xs == ys`, `xs != ys` | Same length and equal elements in order |
-| `find(pred)`, `some(pred)`, `every(pred)` | Search with a function |
+| `find(pred)`, `findIndex(pred)`, `some(pred)`, `every(pred)` | Search with a function: the element, its position, whether any or all match |
+| `lastIndexOf(v)`, `findLast(pred)`, `findLastIndex(pred)` | Search from the end |
+| `countWhere(pred)` | How many elements `pred` accepts |
+| `min()`, `max()` | Smallest or largest element by `<`, or `null` |
+| `startsWith(xs)`, `endsWith(xs)` | Whether the list begins or ends with those elements |
 | `sort()`, `sort(less)` | Stable sort in place, by `<` or by `less` |
 | `sorted()`, `sorted(less)` | Sorted copy |
 | `reverse()`, `reversed()` | Reverse in place; reversed copy |
-| `slice(start)`, `slice(start, end)` | Copy of a range; negative positions count from the end |
+| `xs[start:end:step]` | Copy of a slice, each part optional; negative positions count from the end |
+| `slice(start)`, `slice(start, end)`, `slice(start, end, step)` | Copy of a range; negative positions count from the end |
 | `map(f)`, `filter(pred)`, `reduce(f, init)`, `forEach(f)` | Transform, keep, combine or visit the elements |
+| `flatMap(f)` | Map each element to a list and join the lists |
+| `join(sep)` | The elements as text with `sep` between them |
+| `unique()` | The elements without repeats, in order |
+| `take(n)`, `drop(n)`, `takeWhile(pred)`, `dropWhile(pred)` | The first elements, or the rest |
+| `chunks(size)` | Lists of `size` elements (the last may be shorter) |
+| `zip(other)`, `enumerated()` | Pairs with another list's elements, or with positions |
+| `partition(pred)` | The elements `pred` accepts and those it does not |
+| `groupBy(key)` | A dict of lists by key |
+| `swap(i, j)`, `removeAll(pred)` | Exchange two elements; remove those `pred` accepts, in place |
 | `copy()` | Shallow copy |
 | `str()` | The list as text, as `print` shows it |
 

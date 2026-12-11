@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SaveAndRestore.h"
 
@@ -723,10 +724,11 @@ void Typechecker::loadImplicitStdModule(const std::string& moduleFilename) {
   auto* importType = cacheType(std::make_unique<Type>(BaseType::TY_IMPORT));
   importType->setDeclarationFilePath(basePath);
   for (auto* sym : baseScope->getSymbols()) {
-    // Methods of exported classes (`file.text`, `dict.values`) are not names of the prelude: a
-    // local `text` shadows nothing. (An enum's members are: `Ok(v)` names `Result.Ok`.)
+    // Methods of exported classes (`file.text`, `dict.values`) and of built-in types (`int.abs`)
+    // are not names of the prelude: a local `text` or `func extern abs` shadows nothing. (An
+    // enum's members are: `Ok(v)` names `Result.Ok`.)
     Type* const memberOf = sym->getMemberDeclaredInClass();
-    if (!sym->isExported() || (memberOf != nullptr && memberOf->is(BaseType::TY_CLASS))) {
+    if (!sym->isExported() || (memberOf != nullptr && !memberOf->is(BaseType::TY_ENUM))) {
       continue;
     }
     const std::string& name = sym->getName();
@@ -879,6 +881,9 @@ auto Typechecker::checkStmt(const Statement* node) -> void {
   case ASTKind::Enum:
     visit(llvm::cast<Enum>(node));
     return;
+  case ASTKind::Extension:
+    visit(llvm::cast<Extension>(node));
+    return;
   case ASTKind::Import:
     visit(llvm::cast<Import>(node));
     return;
@@ -960,9 +965,11 @@ auto Typechecker::evalExpr(const Expression* node) -> ExprResult {
         resolvedSym != nullptr && resolvedSym->getCategory() == ValueCategory::TYPE_SYMBOL) {
       out = ExprResult::fromSymbol(resolvedSym, type);
     } else {
-      out = ExprResult::of(type, type != nullptr && te->getType() == TokenType::CUSTOM_TYPE
-                                     ? ValueCategory::TYPE_SYMBOL
-                                     : ValueCategory::DIRECT_VALUE);
+      // `int` in `int.parse(text)` names the type, as a class's name does.
+      bool const namesType = type != nullptr && (te->getType() == TokenType::CUSTOM_TYPE ||
+                                                 isExtensibleBuiltinType(type));
+      out = ExprResult::of(type,
+                           namesType ? ValueCategory::TYPE_SYMBOL : ValueCategory::DIRECT_VALUE);
     }
     break;
   }
@@ -2164,7 +2171,7 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
       }
     }
     Type* baseType = evalExpr(subscript->getLeft()).type;
-    Type* indexType = evalExpr(subscript->getIndex()).type;
+    std::vector<Type*> const indexTypes = subscriptIndexTypes(subscript);
     if (baseType != nullptr && baseType->is(BaseType::TY_ARRAY) &&
         baseType->getElementType() != nullptr) {
       (void) evalExpr(lhs);
@@ -2182,16 +2189,17 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
     // A user-defined `operator []` / `operator []=`.
     auto requireGetter = [&]() -> Type* {
       Type* lhsType = resolveMethodReturnType(
-          baseType, std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexType}, node->getSpan());
+          baseType, std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, indexTypes, node->getSpan());
       if (lhsType == nullptr) {
         throw TypeCheckError(node->getSpan(), "Operator [] not found for assignment target");
       }
       return lhsType;
     };
     auto hasSetter = [&](Type* valueType) {
+      std::vector<Type*> setterArgs = indexTypes;
+      setterArgs.push_back(valueType);
       ResolvedMethodCallInfo info = resolveMethodWithTraitEnv(
-          baseType, std::string{OperatorUtils::SUBSCRIPT_SET_NAME}, {indexType, valueType},
-          node->getSpan());
+          baseType, std::string{OperatorUtils::SUBSCRIPT_SET_NAME}, setterArgs, node->getSpan());
       if (subscriptTarget != nullptr) {
         subscriptTarget->setSetterMethod(info.returnType != nullptr ? info.method : nullptr);
       }
@@ -2235,7 +2243,7 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
         try {
           elementType =
               resolveMethodReturnType(baseType, std::string{OperatorUtils::SUBSCRIPT_GET_NAME},
-                                      {indexType}, node->getSpan());
+                                      indexTypes, node->getSpan());
         } catch (const TypeCheckError&) {
           elementType = nullptr;
         }
@@ -2256,11 +2264,11 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
              typed ? std::vector<Value*>{}
                    : methodsNamed(std::string{OperatorUtils::SUBSCRIPT_SET_NAME}, receiver)) {
           std::vector<Field*> const params = setter->getType()->getFields();
-          if (params.size() != 3U || params[2]->type == nullptr) {
+          if (params.size() != indexTypes.size() + 2U || params.back()->type == nullptr) {
             continue;
           }
           try {
-            rhsType = visitExprWithExpectedType(rhs, params[2]->type).type;
+            rhsType = visitExprWithExpectedType(rhs, params.back()->type).type;
           } catch (const TypeCheckError&) {
             continue;
           }
@@ -2770,13 +2778,25 @@ auto Typechecker::nonNegativeIndexLiteral(const Expression* index, bool tuple)
   return static_cast<size_t>(*value);
 }
 
+auto Typechecker::subscriptIndexTypes(const SubscriptOp* node) -> std::vector<Type*> {
+  std::vector<Type*> types;
+  for (Expression* index : node->getIndices()) {
+    types.push_back(evalExpr(index).type);
+  }
+  return types;
+}
+
 auto Typechecker::visit(const SubscriptOp* node) -> ExprResult {
   node->setUsesThrowingOperator(false);
   node->setLspFlowSensitiveType(nullptr);
   node->setOperatorMethod(nullptr);
   Type* baseType = evalExpr(node->getLeft()).type;
-  Type* indexType = evalExpr(node->getIndex()).type;
+  std::vector<Type*> const indexTypes = subscriptIndexTypes(node);
+  Type* indexType = indexTypes.front();
   auto requireIntIndex = [node, indexType](const char* kind) {
+    if (!node->hasSingleIndex()) {
+      throw TypeCheckError(node->getIndices()[1]->getSpan(), "{} subscripts take one index", kind);
+    }
     if (indexType == nullptr || !indexType->is(BaseType::TY_INT)) {
       throw TypeCheckError(node->getIndex()->getSpan(), "{} index must be int, got {}", kind,
                            indexType != nullptr ? indexType->toString() : "unknown");
@@ -2802,12 +2822,16 @@ auto Typechecker::visit(const SubscriptOp* node) -> ExprResult {
     elementType = baseType->getElementType();
   } else {
     ResolvedMethodCallInfo info = resolveMethodWithTraitEnv(
-        baseType, std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexType}, node->getSpan());
+        baseType, std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, indexTypes, node->getSpan());
     elementType = info.returnType;
     if (elementType == nullptr) {
-      throw TypeCheckError(node->getSpan(),
-                           "Subscript requires an array type or operator [], got {}",
-                           baseType != nullptr ? baseType->toString() : "unknown");
+      std::vector<std::string> written;
+      for (Type* type : indexTypes) {
+        written.push_back(type != nullptr ? callDiagnosticTypeName(type) : "unknown");
+      }
+      throw TypeCheckError(node->getSpan(), "{} has no `operator []` taking ({})",
+                           baseType != nullptr ? callDiagnosticTypeName(baseType) : "This value",
+                           llvm::join(written, ", "));
     }
     node->setOperatorMethod(info.method);
   }
@@ -3139,7 +3163,9 @@ auto Typechecker::visit(const UnaryOp* node) -> ExprResult {
 auto Typechecker::specializePreludeCollection(const char* className,
                                               std::unordered_map<std::string, Type*> env,
                                               llvm::SMRange span) -> Type* {
-  SymbolTable* preludeScope = getOrTypecheckImport(Stdlib::preludePath());
+  // The prelude's own code (a dict literal in `list.groupBy`) finds the class in its own scope.
+  SymbolTable* preludeScope =
+      mainFileIsPrelude() ? scope : getOrTypecheckImport(Stdlib::preludePath());
   if (preludeScope == nullptr) {
     throw TypeCheckError(span, "Unable to load stdlib {} class", className);
   }
