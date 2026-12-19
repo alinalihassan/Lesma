@@ -24,10 +24,7 @@ permissions:
   contents: read
   pull-requests: read
 
-# The macOS jobs run on GitHub's standard runner (macos-26, arm64). The Linux jobs run on Avrea's
-# runners (https://docs.avrea.com/runners/): GitHub's images, sized per job (2 vCPU / 8 GB, enough
-# with a warm ccache; 1 / 4 GB for the small jobs), with the cache served beside them. Their labels
-# are avrea-<os>-<version>[-arm]-<n>-vcpu; actions/cache and artifacts work unchanged.
+# Every job runs on GitHub's standard runners: macos-26 (arm64), ubuntu-24.04 and ubuntu-24.04-arm.
 
 env:
   BUILD_TYPE: Release
@@ -42,7 +39,7 @@ jobs:
   # the next merge of dev into main would make).
   version:
     name: Release plan
-    runs-on: avrea-ubuntu-24.04-1-vcpu
+    runs-on: ubuntu-24.04
     outputs:
       release: ${{ steps.plan.outputs.release }}
       version: ${{ steps.plan.outputs.version }}
@@ -236,17 +233,16 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: avrea-ubuntu-24.04-2-vcpu
+            runner: ubuntu-24.04
           - arch: aarch64
-            runner: avrea-ubuntu-24.04-arm-2-vcpu
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
 
     steps:
       - *checkout
       - *checkout-vcpkg
 
-      # The build runs in the image; CCACHE_REMOTE_STORAGE passes on the ccache backend Avrea's
-      # runners set up (https://docs.avrea.com/cache/build-cache/ccache/), when there is one.
+      # The build runs in the image, with the caches mounted into it.
       - name: Locate the toolchains
         run: |
           # Caches live beside the checkout; actions/cache refuses paths with `..` in them.
@@ -259,7 +255,7 @@ jobs:
             echo "LESMA_LLVM_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-llvm.sh --prefix)"
             echo "LESMA_WASM_RUNTIME_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-wasm-runtime.sh --prefix)"
             echo "VCPKG_COMMIT=$(git -C vcpkg rev-parse HEAD)"
-            echo "IN_IMAGE=docker run --rm -v $GITHUB_WORKSPACE:/src -v $TOOLCHAIN_DIR:/toolchain -v $VCPKG_CACHE_DIR:/vcpkg-cache -v $CCACHE_DIR:/ccache -e CCACHE_DIR=/ccache -e CCACHE_REMOTE_STORAGE -e CCACHE_MAXSIZE=500M -e LESMA_TOOLCHAIN_DIR=/toolchain -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache -e LESMA_LLVM_JOBS=$(nproc) -e CMAKE_BUILD_PARALLEL_LEVEL=$(nproc) -e LESMA_RELEASE_VERSION -w /src lesma-linux"
+            echo "IN_IMAGE=docker run --rm -v $GITHUB_WORKSPACE:/src -v $TOOLCHAIN_DIR:/toolchain -v $VCPKG_CACHE_DIR:/vcpkg-cache -v $CCACHE_DIR:/ccache -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=500M -e LESMA_TOOLCHAIN_DIR=/toolchain -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache -e LESMA_LLVM_JOBS=$(nproc) -e CMAKE_BUILD_PARALLEL_LEVEL=$(nproc) -e LESMA_RELEASE_VERSION -w /src lesma-linux"
           } >> "$GITHUB_ENV"
           # The image copies extra CA certificates from the host for scripts/linux.sh; none here.
           touch tools/linux/host-ca.pem
@@ -278,10 +274,8 @@ jobs:
           file: tools/linux/Containerfile
           tags: lesma-linux
           load: true
-          # Avrea's cache (https://docs.avrea.com/cache/build-cache/docker/): without url_v2 an x86_64
-          # build falls back to GitHub's slower cache and an ARM one fails.
-          cache-from: type=gha,url_v2=https://cache.avrea.com/,scope=lesma-linux-${{ matrix.arch }}
-          cache-to: type=gha,url_v2=https://cache.avrea.com/,mode=max,scope=lesma-linux-${{ matrix.arch }}
+          cache-from: type=gha,scope=lesma-linux-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=lesma-linux-${{ matrix.arch }}
 
       # The pinned LLVM/LLD: about an hour to build, so saved as soon as it is built.
       - name: Restore the LLVM toolchain
@@ -422,7 +416,7 @@ jobs:
     name: Release
     needs: [ version, macos, linux, asan ]
     if: needs.version.outputs.release == 'true'
-    runs-on: avrea-ubuntu-24.04-1-vcpu
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
