@@ -446,6 +446,22 @@ print([Money(5), Money(250)])
 Without `impl Display`, interpolating an object is an error
 (`Unsupported type in string interpolation`), even if the class has a `str()` method.
 
+Numbers of every size and `bool` are `Display` without anything to write: a `T: Display` takes them,
+and `value.str()` is their text, as `print` writes it. So are strings, and lists, dicts, tuples,
+enums and unions whose contents are:
+
+```les
+func framed<T: Display>(value: T) -> str {
+  return "[" + value.str() + "]"
+}
+
+let level: uint8 = 7
+print(framed(level))
+print(framed(2.5))
+print(framed(true))
+print(framed([1, 2, 3]))
+```
+
 ### Iterable and Iterator
 
 A `for` loop calls `iter()` on the value once, then `next()` on the iterator until it returns

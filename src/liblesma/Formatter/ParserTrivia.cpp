@@ -244,7 +244,9 @@ private:
       break;
     case ASTKind::SubscriptOp:
       attachExpression(llvm::cast<SubscriptOp>(expression)->getLeft());
-      attachExpression(llvm::cast<SubscriptOp>(expression)->getIndex());
+      for (Expression* index : llvm::cast<SubscriptOp>(expression)->getIndices()) {
+        attachExpression(index);
+      }
       break;
     case ASTKind::FuncCall:
       attachExpressions(llvm::cast<FuncCall>(expression)->getArguments());
@@ -323,6 +325,14 @@ private:
     case ASTKind::Enum:
       attachEnum(llvm::cast<Enum>(statement));
       break;
+    case ASTKind::Extension: {
+      auto* extension = llvm::cast<Extension>(statement);
+      std::vector<Statement*> methods(extension->getMethods().begin(),
+                                      extension->getMethods().end());
+      sortBySourceOrder(methods);
+      attachStatementList(methods, extension, startLine(extension));
+      break;
+    }
     case ASTKind::VarDecl:
       attachExpression(llvm::cast<VarDecl>(statement)->getValue());
       break;

@@ -203,7 +203,9 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
                                        normalizeResolvedFilesystemPath(source->second.first)));
     if (v->isUsed() || readThroughSource ||
         importedVariableRead.contains(v->getName() + "\n" +
-                                      v->getType()->getDeclarationFilePath())) {
+                                      v->getType()->getDeclarationFilePath()) ||
+        modulesWithUsedExtensionMethods.contains(
+            normalizeResolvedFilesystemPath(v->getType()->getDeclarationFilePath()))) {
       usedImportSpans.insert(spanKey(v->getDeclarationSpan()));
     }
     std::string const moduleName =

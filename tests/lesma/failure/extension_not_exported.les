@@ -1,0 +1,5 @@
+// An extension without `export` is its module's own.
+import "extension_modules/hidden.les"
+
+print(hidden.one())
+print(3.hidden())

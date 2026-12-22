@@ -408,7 +408,7 @@ auto Typechecker::appendUnionNarrowingExprKey(std::string& out, const Expression
     return true;
   }
   if (auto const* sub = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
-    if (!appendUnionNarrowingExprKey(out, sub->getLeft())) {
+    if (!sub->hasSingleIndex() || !appendUnionNarrowingExprKey(out, sub->getLeft())) {
       return false;
     }
     std::string indexKey;
@@ -445,7 +445,8 @@ auto Typechecker::tryGetUnionNarrowingKey(const Expression* expr) const
   if (auto const* sub = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
     auto key = tryGetUnionNarrowingKey(sub->getLeft());
     std::string indexKey;
-    if (!key.has_value() || !isStableSubscriptNarrowingIndex(sub->getIndex()) ||
+    if (!key.has_value() || !sub->hasSingleIndex() ||
+        !isStableSubscriptNarrowingIndex(sub->getIndex()) ||
         !appendUnionNarrowingExprKey(indexKey, sub->getIndex())) {
       return std::nullopt;
     }

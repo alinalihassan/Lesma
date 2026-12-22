@@ -362,7 +362,7 @@ print(v)
 | Bitwise | `&` `\|` `^` `<<` `>>` `~` (unary) |
 | Comparison | `==` `!=` `<` `<=` `>` `>=` |
 | Unary | `-` `~` |
-| Indexing | `[]` (read, `func operator [](index: int) -> T`) and `[]=` (write, `func operator []=(index: int, value: T)`) |
+| Indexing | `[]` (read, `func operator [](index: int) -> T`) and `[]=` (write, `func operator []=(index: int, value: T)`); see [Indexing](#indexing) |
 
 Each operator is defined on its own, with one exception: a class that defines `==` but not `!=`
 gets `a != b` as `not (a == b)`. Define `!=` yourself only when it should mean something else. The
@@ -372,6 +372,47 @@ what let `print` and `${...}` show a `Vec`; see
 
 For a class that should simply compare and print by its fields, `@derive(Eq, Display)` writes `==`
 and `str()` for you; see [Decorators](/docs/language/decorators#derive).
+
+### Indexing
+
+`operator []` and `operator []=` may take more than one index, of any types: `grid[row, col]`
+calls `operator [](row: int, col: int)`, and `grid[row, col] = v` calls
+`operator []=(row: int, col: int, value: int)`, the value last. `+=` and the other compound
+assignments read through `[]` and write through `[]=`.
+
+A slice in the brackets, `start:end:step` with each part optional, is a `Slice` from the
+prelude, so a class takes slices by declaring `operator [](range: Slice)`, as lists and strings
+do. `range.indices(length)` gives the first position, the position to stop before and the step for
+a sequence of `length` elements, worked out as Python does (negative positions count from the end,
+positions past either end are clamped), and `range.count(length)` how many positions there are:
+
+```les
+class Grid {
+  var width: int
+  var cells: list<int>
+
+  func operator [](row: int, col: int) -> int {
+    return self.cells[row * self.width + col]
+  }
+
+  func operator []=(row: int, col: int, value: int) {
+    self.cells[row * self.width + col] = value
+  }
+
+  // One row, with a slice of its columns: grid[1, :], grid[0, ::-1].
+  func operator [](row: int, cols: Slice) -> list<int> {
+    let start = row * self.width
+    return self.cells[start:start + self.width][cols]
+  }
+}
+
+var grid = Grid(3, [1, 2, 3, 4, 5, 6])
+grid[1, 2] = 60
+grid[0, 0] += 10
+print(grid[1, 2])
+print(grid[0, :])
+print(grid[1, ::-1])
+```
 
 ## Inheritance
 

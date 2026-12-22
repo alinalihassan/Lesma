@@ -52,6 +52,7 @@ enum class ASTKind : std::uint8_t {
   Defer,
   Throw,
   UnimplementedStatement,
+  Extension,
   Class,
   LastStatement = Class,
   // Expression and its subclasses
@@ -601,6 +602,26 @@ public:
   auto setGenericScope(SymbolTable* scopePtr) const -> void { genericScope = scopePtr; }
 };
 
+/** `extension int { func abs() -> int { ... } }`: methods for a type the language builds in
+ * (numbers, `bool`), written in Lesma. Each method takes `self` by value, as an enum's do, and is
+ * reached as `value.abs()` (static ones as `int.parse(...)`) wherever the block's module is
+ * visible: the prelude's everywhere, another module's where it is imported, if the block is
+ * `export`. */
+class Extension : public Node<Extension, Statement, ASTKind::Extension> {
+  std::unique_ptr<TypeExpr> target;
+  std::vector<std::unique_ptr<FuncDecl>> methods;
+  bool exported;
+
+public:
+  Extension(llvm::SMRange loc, std::unique_ptr<TypeExpr> target,
+            std::vector<std::unique_ptr<FuncDecl>> methods, bool exported);
+  ~Extension();
+
+  [[nodiscard]] auto getTarget() const -> TypeExpr* { return target.get(); }
+  [[nodiscard]] auto getMethods() const -> NodeList<FuncDecl> { return methods; }
+  [[nodiscard]] auto isExported() const -> bool { return exported; }
+};
+
 struct ImportedNameBinding {
   std::string name;
   std::string alias;
@@ -1010,6 +1031,12 @@ inline Enum::Enum(llvm::SMRange loc, std::string identifier, llvm::SMRange nameS
 
 inline Enum::~Enum() = default;
 
+inline Extension::Extension(llvm::SMRange loc, std::unique_ptr<TypeExpr> target,
+                            std::vector<std::unique_ptr<FuncDecl>> methods, bool exported)
+    : Node(loc), target(std::move(target)), methods(std::move(methods)), exported(exported) {}
+
+inline Extension::~Extension() = default;
+
 class TraitDecl : public Node<TraitDecl, Statement, ASTKind::TraitDecl> {
   std::string identifier;
   llvm::SMRange nameSpan;
@@ -1145,6 +1172,9 @@ class FuncCall : public Node<FuncCall, Expression, ASTKind::FuncCall> {
    *  the `join()` of a top-level `await`, or a coroutine intrinsic, which such a call may name
    *  outside the standard library. */
   bool fromAsyncSyntax = false;
+  /** `start:end:step` in a subscript (`a[1:3]`, `a[::-1]`), which the parser writes as a call of
+   *  the prelude's `__slice` with `null` for each part left out (the formatter writes it back). */
+  bool sliceSyntax = false;
   /** `f(a, args...)`: the last argument is a pack, whose values are passed one by one, or a list
    *  given to a variadic parameter (`f(a, items...)` for `f(a: A, xs: T...)`). */
   bool spreadsLast = false;
@@ -1197,6 +1227,8 @@ public:
   auto setCanThrow(bool value) const -> void { throwing = value; }
   [[nodiscard]] auto isFromAsyncSyntax() const -> bool { return fromAsyncSyntax; }
   auto markFromAsyncSyntax() -> void { fromAsyncSyntax = true; }
+  [[nodiscard]] auto isSliceSyntax() const -> bool { return sliceSyntax; }
+  auto markSliceSyntax() -> void { sliceSyntax = true; }
   [[nodiscard]] auto isAwaitedOperation() const -> bool { return awaitsOperation; }
   auto setAwaitedOperation(bool value) const -> void { awaitsOperation = value; }
   [[nodiscard]] auto isStructuralText() const -> bool { return writesStructuralText; }
@@ -1347,9 +1379,12 @@ public:
   [[nodiscard]] auto bindingName() const -> std::string { return call->getName(); }
 };
 
+/** `a[i]`, and `m[i, j]` for an `operator []` taking several arguments. A slice `a[1:3]` is an
+ *  index too: the parser writes it as the prelude's `__slice(start, end, step)` (see
+ *  FuncCall::isSliceSyntax). */
 class SubscriptOp : public Node<SubscriptOp, Expression, ASTKind::SubscriptOp> {
   std::unique_ptr<Expression> left;
-  std::unique_ptr<Expression> index;
+  std::vector<std::unique_ptr<Expression>> indices;
   mutable Value* setterMethod = nullptr;
 
 public:
@@ -1359,11 +1394,14 @@ public:
   auto setSetterMethod(Value* method) const -> void { setterMethod = method; }
 
   SubscriptOp(llvm::SMRange loc, std::unique_ptr<Expression> left,
-              std::unique_ptr<Expression> index)
-      : Node(loc), left(std::move(left)), index(std::move(index)) {}
+              std::vector<std::unique_ptr<Expression>> indices)
+      : Node(loc), left(std::move(left)), indices(std::move(indices)) {}
 
   [[nodiscard]] auto getLeft() const -> Expression* { return left.get(); }
-  [[nodiscard]] auto getIndex() const -> Expression* { return index.get(); }
+  /** The first index: the only one of a tuple's, a list's or a `__buffer`'s subscript. */
+  [[nodiscard]] auto getIndex() const -> Expression* { return indices.front().get(); }
+  [[nodiscard]] auto getIndices() const -> NodeList<Expression> { return indices; }
+  [[nodiscard]] auto hasSingleIndex() const -> bool { return indices.size() == 1U; }
 };
 
 class IsOp : public Node<IsOp, Expression, ASTKind::IsOp> {

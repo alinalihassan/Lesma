@@ -40,13 +40,21 @@ print(word.get(1))
 print(word.get(10))
 ```
 
-`slice(start, end)` returns the bytes from `start` up to, but not including, `end`. Negative positions count from the end, and positions past either end are clamped, as in Python's `s[start:end]`. `slice(start)` goes to the end of the string. `substring(start, length)` takes a length instead of an end position:
+`s[start:end]` is the bytes from `start` up to, but not including, `end`, as in Python. Either end may be left out, negative positions count from the end, and positions past either end are clamped. A third part is a step: `s[::2]` takes every second byte and `s[::-1]` walks backwards, reversing the string. A step of 0 stops the program:
 
 ```les
 let path = "docs/guide.txt"
-print(path.slice(0, 4))
-print(path.slice(5))
-print(path.slice(-3))
+print(path[0:4])
+print(path[5:])
+print(path[-3:])
+print(path[5:-4])
+print(path[::-1])
+```
+
+`slice(start, end)`, `slice(start)` and `slice(start, end, step)` are the same as methods. `substring(start, length)` takes a length instead of an end position:
+
+```les
+let path = "docs/guide.txt"
 print(path.slice(5, -4))
 print(path.substring(5, 5))
 ```
@@ -77,7 +85,13 @@ if at is null {
 }
 ```
 
-`count` counts non-overlapping occurrences, so `"aaaa".count("aa")` is 2.
+`indexOf(sub, start)` looks from position `start` on, so it finds the matches after one already found. `count` counts non-overlapping occurrences, so `"aaaa".count("aa")` is 2:
+
+```les
+let line = "the cat sat on the mat"
+print(line.indexOf("at", 6))
+print(line.indexOf("at", 21))
+```
 
 ## Case and character classes
 
@@ -98,6 +112,16 @@ print("abc".isAlpha())
 print("abc123".isAlnum())
 print(" \t\n".isSpace())
 print("".isDigit())
+```
+
+`capitalize()` makes the first byte upper case and the rest lower case. `isUpper()` and `isLower()` say whether a string has letters and all of them are in that case, `isBlank()` whether it is empty or only whitespace, and `isAscii()` whether every byte is ASCII:
+
+```les
+print("hELLO".capitalize())
+print("NASA 2026".isUpper())
+print("hello".isLower())
+print("  ".isBlank())
+print("naïve".isAscii())
 ```
 
 ## Trimming and padding
@@ -123,6 +147,14 @@ print("Age".padEnd(8, ".") + "36")
 print("=".repeat(11))
 ```
 
+`trim`, `trimStart` and `trimEnd` also take the bytes to remove, and `center(width, pad)` pads both sides:
+
+```les
+print("--title--".trim("-"))
+print("0042".trimStart("0"))
+print("menu".center(10, "*"))
+```
+
 ## Splitting, joining and replacing
 
 `split(sep)` cuts a string at every occurrence of `sep` and returns a `list<str>`. Separators next to each other give empty strings, and an empty separator splits the string into single bytes. `lines()` splits at line breaks (`\n` or `\r\n`) and ignores a final one:
@@ -131,6 +163,13 @@ print("=".repeat(11))
 print("a,b,,c".split(","))
 print("abc".split(""))
 print("first\nsecond\r\nthird\n".lines())
+```
+
+`split()` with no separator splits at runs of whitespace and drops the empty pieces, which gives the words of a string. `split(sep, limit)` splits at no more than the first `limit` separators, leaving the rest of the string in the last piece:
+
+```les
+print("  to be   or not ".split())
+print("key=value=with=equals".split("=", 1))
 ```
 
 `join` is called on the separator and takes the list to join, the opposite way round from `split`:
@@ -147,6 +186,15 @@ print("".join(["no", "space"]))
 ```les
 print("a-b-c".replace("-", " + "))
 print("banana".replace("an", "AN"))
+```
+
+`replaceFirst(old, new)` replaces only the first match. `partition(sep)` splits at the first `sep` into the text before it, the separator and the text after it (two empty strings when there is no separator), which reads well with `let a, b, c = ...`:
+
+```les
+print("a-b-c".replaceFirst("-", "+"))
+let key, _, value = "name=Ada Lovelace".partition("=")
+print(key)
+print(value)
 ```
 
 ## Building strings
@@ -254,7 +302,13 @@ print("Zebra" < "apple")
 print(["pear", "Fig", "apple"].sorted())
 ```
 
-To compare without regard to case, compare `toLower()` versions of both strings.
+`compare(other)` gives -1, 0 or 1, which suits a sort function, and `equalsIgnoreCase(other)` compares without regard to ASCII case:
+
+```les
+print("apple".compare("banana"))
+print("Lesma".equalsIgnoreCase("LESMA"))
+print(["pear", "Fig", "apple"].sorted(func(a: str, b: str) -> bool => a.toLower().compare(b.toLower()) < 0))
+```
 
 ## Iterating
 
@@ -295,22 +349,32 @@ Build a new string with `slice` and `+` when other code may hold the old one.
 | `s[i]` | The one-byte string at `i`; stops the program when out of range |
 | `s[i] = c` | Replaces the byte at `i` with the first byte of `c`, in place; stops the program when out of range |
 | `get(i)`, `charAt(i)` | The one-byte string at `i`, or `null` |
-| `slice(start)`, `slice(start, end)` | Bytes from `start` to `end` (exclusive); negative counts from the end |
+| `s[start:end:step]` | The bytes of a slice, each part optional; negative counts from the end |
+| `slice(start)`, `slice(start, end)`, `slice(start, end, step)` | Bytes from `start` to `end` (exclusive); negative counts from the end |
 | `substring(start, length)` | `length` bytes from `start` |
 | `contains(sub)` | Whether `sub` occurs |
 | `startsWith(prefix)`, `endsWith(suffix)` | Whether the string begins or ends with it |
 | `indexOf(sub)`, `lastIndexOf(sub)` | Position of the first or last match as `int?` |
+| `indexOf(sub, start)` | Position of the first match at `start` or after, as `int?` |
 | `count(sub)` | Number of non-overlapping matches |
-| `toUpper()`, `toLower()` | ASCII letters converted |
+| `toUpper()`, `toLower()`, `capitalize()` | ASCII letters converted; the first upper case and the rest lower |
+| `isUpper()`, `isLower()` | Whether it has letters, all in that case (ASCII) |
+| `isBlank()`, `isAscii()` | Whether it is empty or whitespace only; whether every byte is ASCII |
 | `isDigit()`, `isAlpha()`, `isAlnum()`, `isSpace()` | Whether every byte is in that ASCII class (false for "") |
 | `trim()`, `trimStart()`, `trimEnd()` | ASCII whitespace removed |
+| `trim(chars)`, `trimStart(chars)`, `trimEnd(chars)` | The bytes of `chars` removed |
+| `center(width, pad)` | Padded on both sides to `width` bytes |
 | `removePrefix(p)`, `removeSuffix(s)` | The string without that prefix or suffix, if present |
 | `padStart(width, pad)`, `padEnd(width, pad)` | Padded to `width` bytes |
 | `repeat(n)` | `n` copies joined |
 | `split(sep)` | `list<str>` of the pieces between separators |
+| `split(sep, limit)` | The same, splitting at no more than `limit` separators |
+| `split()` | The words: the pieces between runs of whitespace |
 | `lines()` | `list<str>` of the lines |
 | `sep.join(parts)` | The parts joined with `sep` between them |
-| `replace(old, new)` | Every `old` replaced by `new` |
+| `replace(old, new)`, `replaceFirst(old, new)` | Every `old`, or the first, replaced by `new` |
+| `partition(sep)` | Text before the first `sep`, `sep`, and text after it |
+| `compare(other)`, `equalsIgnoreCase(other)` | -1, 0 or 1 by byte order; equality without ASCII case |
 | `parseInt()`, `parseFloat()` | The number as `int?` or `float?`; `null` if the text is not one |
 | `toInt()`, `toFloat()` | Leading number, or 0 |
 | `byteAt(i)` | Byte at `i` as 0 to 255, or -1 |

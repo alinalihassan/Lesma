@@ -617,6 +617,8 @@ private:
       return formatEnum(llvm::cast<Enum>(node));
     case ASTKind::Class:
       return formatClass(llvm::cast<Class>(node));
+    case ASTKind::Extension:
+      return formatExtension(llvm::cast<Extension>(node));
     case ASTKind::TraitDecl:
       return formatTrait(llvm::cast<TraitDecl>(node));
     case ASTKind::VarDecl:
@@ -785,6 +787,34 @@ private:
       bodyDocs.push_back(detached);
     }
     return docs({docs(std::move(head)), docText(" "), braced(docs(std::move(bodyDocs)))});
+  }
+
+  /// One index of `a[...]`; a slice as written, `start:end:step`, its `null` parts left out.
+  [[nodiscard]] auto formatSubscriptIndex(const Expression* index) -> Doc {
+    auto const* slice = llvm::dyn_cast<FuncCall>(index);
+    if (slice == nullptr || !slice->isSliceSyntax()) {
+      return formatExpression(index);
+    }
+    auto part = [this](const Expression* written) -> Doc {
+      auto const* literal = llvm::dyn_cast<Literal>(written);
+      return literal != nullptr && literal->getType() == TokenType::NIL ? docText("")
+                                                                        : formatExpression(written);
+    };
+    std::vector<Expression*> const parts = slice->getArguments();
+    std::vector<Doc> out{part(parts[0]), docText(":"), part(parts[1])};
+    if (auto const* step = llvm::dyn_cast<Literal>(parts[2]);
+        step == nullptr || step->getType() != TokenType::NIL) {
+      out.push_back(docText(":"));
+      out.push_back(part(parts[2]));
+    }
+    return docs(std::move(out));
+  }
+
+  [[nodiscard]] auto formatExtension(const Extension* node) -> Doc {
+    ScopedNominalMemberContext memberContext(nominalMemberDepth);
+    return docs({docText(node->isExported() ? "export extension " : "extension "),
+                 formatType(node->getTarget()), docText(" "),
+                 braced(formatStatements(node->getMethods(), node, false))});
   }
 
   [[nodiscard]] auto formatTrait(const TraitDecl* node) -> Doc {
@@ -1152,8 +1182,12 @@ private:
     }
     case ASTKind::SubscriptOp: {
       auto const* subscript = llvm::cast<SubscriptOp>(expr);
+      std::vector<Doc> indices;
+      for (Expression* index : subscript->getIndices()) {
+        indices.push_back(formatSubscriptIndex(index));
+      }
       return docs({formatExpression(subscript->getLeft(), level), docText("["),
-                   formatExpression(subscript->getIndex()), docText("]")});
+                   docJoin(docText(", "), indices), docText("]")});
     }
     case ASTKind::DotOp:
       return formatDotChain(expr);

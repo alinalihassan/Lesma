@@ -206,7 +206,9 @@ class Typechecker final {
   /** The module's root scope, kept after takeRootScope for checkInstantiation. */
   SymbolTable* moduleScope = nullptr;
   Type* currentClassType = nullptr; // Set when visiting class methods, for self
-  Type* currentEnumType = nullptr;  // Set when visiting enum methods, for self
+  /** Set when visiting the methods of an enum or of an extension's built-in type: `self` is
+   *  a value of it. */
+  Type* currentEnumType = nullptr;
   /** While visiting class methods: whether the enclosing class is exported (method AST may not
    * carry export; parser clears ambient `export` for spans). */
   bool currentClassExported = false;
@@ -1037,6 +1039,19 @@ class Typechecker final {
                                       const std::unordered_map<std::string, Type*>* env = nullptr)
       -> bool;
   [[nodiscard]] auto overloadArgTypesFromCall(const FuncCall* fc) -> std::vector<Type*>;
+  /** `n.abs()` on a number or `bool`: a method an extension gives \p receiver, from this
+   *  module, or an `export extension` of the prelude or of a module this one imports itself (a
+   *  module's imports do not lend it their methods). */
+  [[nodiscard]] auto lookupBuiltinTypeMethod(const std::string& name,
+                                             const std::vector<Type*>& methodArgTypes,
+                                             Type* receiver,
+                                             std::optional<size_t> requiredGenericArity) -> Value*;
+  /** Whether this module sees \p method of an extension (see lookupBuiltinTypeMethod). */
+  [[nodiscard]] auto isBuiltinTypeMethodVisible(const Value* method) -> bool;
+  /** The modules this unit's own `import` statements name (normalized paths). */
+  std::unordered_set<std::string> directImports;
+  /** Imported modules whose extension methods this unit calls: their imports are used. */
+  std::unordered_set<std::string> modulesWithUsedExtensionMethods;
   [[nodiscard]] auto lookupFunctionInScopeThenImportedModuleCaches(
       const std::string& name, const std::vector<Type*>& methodArgTypes,
       Type* requiredDeclaredInClass = nullptr,
@@ -1401,6 +1416,11 @@ public:
    *  `traitBoundSubs` binds the type parameters of the class and the method. */
   /** The prelude's `Error` trait, seen from this module (an error in flight is one). */
   [[nodiscard]] auto errorTraitForLowering() -> Type*;
+  /** Whether an extension may add methods to \p type: a built-in value type (a number,
+   *  `bool`). A class or enum declares its methods itself. */
+  static auto isExtensibleBuiltinType(const Type* type) -> bool;
+  /** The methods extensions give \p receiver that this module sees (for completion). */
+  [[nodiscard]] auto builtinTypeMethods(Type* receiver) -> std::vector<Value*>;
   [[nodiscard]] auto resolveMethodForLowering(Type* receiver, const std::string& name,
                                               const std::vector<Type*>& argTypes)
       -> ResolvedMethodCallInfo {
@@ -1459,6 +1479,7 @@ public:
   auto visit(const ReExport* node) -> void;
   auto visit(const TypeAlias* node) -> void;
   auto visit(const Enum* node) -> void;
+  auto visit(const Extension* node) -> void;
   auto visit(const Class* node) -> void;
   auto declareClassStub(const Class* node, SymbolTable* outerScope) -> Type*;
   auto hoistTypeDeclarations(const Compound* node) -> void;
@@ -1492,6 +1513,8 @@ public:
   auto visit(const LambdaExpr* node) -> ExprResult;
   auto visit(const BinaryOp* node) -> ExprResult;
   auto visit(const SubscriptOp* node) -> ExprResult;
+  /** The type of each index of \p node (`m[i, j]`, a slice). */
+  auto subscriptIndexTypes(const SubscriptOp* node) -> std::vector<Type*>;
   auto visit(const DotOp* node) -> ExprResult;
   auto visit(const CastOp* node) -> ExprResult;
   auto visit(const IsOp* node) -> ExprResult;

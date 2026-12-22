@@ -1,0 +1,9 @@
+extension int {
+  func hidden() -> int {
+    return 1
+  }
+}
+
+export func one() -> int {
+  return 1.hidden()
+}

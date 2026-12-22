@@ -410,6 +410,7 @@ auto Typechecker::visit(const Import* node) -> void {
     return;
   }
   const std::string& resolvedPath = *resolved;
+  directImports.insert(normalizeResolvedFilesystemPath(resolvedPath));
   auto* importType = cacheType(std::make_unique<Type>(BaseType::TY_IMPORT));
   importType->setDeclarationFilePath(
       node->isModuleName() ? normalizeResolvedFilesystemPath(resolvedPath) : resolvedPath);

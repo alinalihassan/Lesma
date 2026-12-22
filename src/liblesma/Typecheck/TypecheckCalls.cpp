@@ -1,5 +1,6 @@
 // Typechecker: function, method, constructor and list-builtin calls, member access and overloads.
 #include <exception>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -18,6 +19,7 @@
 #include "liblesma/Common/OperatorUtils.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
+#include "liblesma/Common/Utils.h"
 #include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Token/TokenType.h"
 
@@ -643,6 +645,57 @@ auto Typechecker::lookupFunctionInScopeThenImportedModuleCaches(
   };
   Value* method = find(*scope);
   return method != nullptr ? method : lookupInImportedModules(find);
+}
+
+auto Typechecker::lookupBuiltinTypeMethod(const std::string& name,
+                                          const std::vector<Type*>& methodArgTypes, Type* receiver,
+                                          std::optional<size_t> requiredGenericArity) -> Value* {
+  auto find = [&](SymbolTable& table) {
+    return table.lookupFunction(name, methodArgTypes, FunctionLookupKind::VALUE, nullptr, receiver,
+                                requiredGenericArity);
+  };
+  if (Value* own = find(*scope)) {
+    return own;
+  }
+  for (auto& [path, module] : importedModuleCache) {
+    if (module == nullptr || module->rootScope == nullptr ||
+        (!Stdlib::isPrelude(path) && !directImports.contains(path))) {
+      continue;
+    }
+    if (Value* found = find(*module->rootScope);
+        found != nullptr && isBuiltinTypeMethodVisible(found)) {
+      modulesWithUsedExtensionMethods.insert(path);
+      return found;
+    }
+  }
+  return nullptr;
+}
+
+auto Typechecker::builtinTypeMethods(Type* receiver) -> std::vector<Value*> {
+  std::vector<Value*> methods;
+  auto collect = [&](SymbolTable* table) {
+    for (; table != nullptr; table = table->getParent()) {
+      for (Value* symbol : table->getSymbols()) {
+        Type* const owner = symbol->getMemberDeclaredInClass();
+        if (owner != nullptr && owner->isEqual(receiver) && isBuiltinTypeMethodVisible(symbol)) {
+          methods.push_back(symbol);
+        }
+      }
+    }
+  };
+  collect(moduleScope);
+  for (auto& [path, module] : importedModuleCache) {
+    if (module != nullptr && (Stdlib::isPrelude(path) || directImports.contains(path))) {
+      collect(module->rootScope.get());
+    }
+  }
+  return methods;
+}
+
+auto Typechecker::isBuiltinTypeMethodVisible(const Value* method) -> bool {
+  std::string const path = normalizeResolvedFilesystemPath(method->getDeclarationFilePath());
+  return path == normalizeResolvedFilesystemPath(mainFilePath) ||
+         (method->isExported() && (Stdlib::isPrelude(path) || directImports.contains(path)));
 }
 
 auto Typechecker::lookupSpecializedMethod(const std::string& name,
@@ -2089,8 +2142,12 @@ auto Typechecker::typecheckDotOpMethodCall(const DotOp* node, FuncCall* fc, Type
   }
   std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
   Type* receiverForLookup = templateOrSelf(base);
+  // A number or `bool` has the methods extensions give its exact type: `uint8` does not take
+  // `int`'s, and no free function stands in for one.
+  bool const builtinReceiver = isExtensibleBuiltinType(receiverForLookup);
   bool const typeNameReceiver =
-      dotLeftDenotesTypeName && receiverForLookup->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM});
+      dotLeftDenotesTypeName &&
+      (builtinReceiver || receiverForLookup->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}));
   // A static call on a type name passes no receiver; any other call passes it first.
   bool const staticCall = typeNameReceiver && name != "new";
   std::vector<Type*> methodArgTypes;
@@ -2103,11 +2160,16 @@ auto Typechecker::typecheckDotOpMethodCall(const DotOp* node, FuncCall* fc, Type
   if (const auto* env = specializationEnvOf(base)) {
     methodTypeEnv = *env;
   }
-  Type* requiredDeclaredInClass = staticCall ? receiverForLookup : nullptr;
+  Type* requiredDeclaredInClass = staticCall || builtinReceiver ? receiverForLookup : nullptr;
   std::optional<size_t> const genericArity = explicitGenericArity(fc);
-  Value* method = lookupFunctionInScopeThenImportedModuleCaches(
-      name, methodArgTypes, requiredDeclaredInClass, genericArity);
-  if (method == nullptr) {
+  auto lookupMethod = [&]() -> Value* {
+    return builtinReceiver
+               ? lookupBuiltinTypeMethod(name, methodArgTypes, receiverForLookup, genericArity)
+               : lookupFunctionInScopeThenImportedModuleCaches(
+                     name, methodArgTypes, requiredDeclaredInClass, genericArity);
+  };
+  Value* method = lookupMethod();
+  if (method == nullptr && !builtinReceiver) {
     method = tryLookupFunctionViaDotImportLiterals(node, name, methodArgTypes);
   }
   // `"a,b".split(",")` must call `str.split`, even when a free `split(a: str, b: str)` exists:
@@ -2147,8 +2209,7 @@ auto Typechecker::typecheckDotOpMethodCall(const DotOp* node, FuncCall* fc, Type
   if (method == nullptr &&
       retypeLiteralArgsForCandidates(fc, methodsNamed(name, receiverForLookup), methodArgTypes,
                                      &methodTypeEnv)) {
-    method = lookupFunctionInScopeThenImportedModuleCaches(name, methodArgTypes,
-                                                           requiredDeclaredInClass, genericArity);
+    method = lookupMethod();
     if (method == nullptr && !typeNameReceiver && !methodTypeEnv.empty()) {
       method = lookupSpecializedMethod(name, methodArgTypes, receiverForLookup, methodTypeEnv);
     }
@@ -2198,7 +2259,26 @@ auto Typechecker::typecheckDotOpMethodCall(const DotOp* node, FuncCall* fc, Type
          cls = cls->is(BaseType::TY_CLASS) ? cls->getClassSuperclass() : nullptr) {
       llvm::append_range(candidates, methodsNamed(name, templateOrSelf(cls)));
     }
-    if (candidates.empty() && receiverForLookup->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+    if (builtinReceiver) {
+      // Only the methods this module sees are candidates; name a module whose extension has one.
+      std::string elsewhere;
+      std::erase_if(candidates, [&](Value* candidate) {
+        if (isBuiltinTypeMethodVisible(candidate)) {
+          return false;
+        }
+        elsewhere = candidate->getDeclarationFilePath();
+        return true;
+      });
+      if (candidates.empty() && !elsewhere.empty()) {
+        throw TypeCheckError(span,
+                             "`{}` has no method `{}` here: the extension in {} that declares one "
+                             "must be `export extension`, in a module this one imports",
+                             callDiagnosticTypeName(base), name,
+                             std::filesystem::path(elsewhere).filename().string());
+      }
+    }
+    if (candidates.empty() &&
+        (builtinReceiver || receiverForLookup->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}))) {
       throw TypeCheckError(span, "`{}` has no {}method `{}`", callDiagnosticTypeName(base),
                            staticCall ? "static " : "", name);
     }
@@ -2500,6 +2580,18 @@ auto Typechecker::visitDotOp(const DotOp* node) -> ExprResult {
     throw TypeCheckError(node->getSpan(),
                          "`await` needs a task (what calling an `async func` returns), got {}",
                          base->toString());
+  }
+  if (fc != nullptr && isExtensibleBuiltinType(base)) {
+    // Every number and `bool` is `Display`: `str()` is its text, as interpolation writes it,
+    // unless an extension this module sees declares one (the prelude's for `int`, `float`, `bool`).
+    if (!dotLeftDenotesTypeName && fc->getName() == "str" && fc->getArguments().empty() &&
+        lookupBuiltinTypeMethod("str", {base}, base, std::nullopt) == nullptr) {
+      fc->setStructuralText(true);
+      fc->setResolvedSymbol(nullptr);
+      return narrowed(ExprResult::of(getStdStrType(node->getSpan())));
+    }
+    // `n.abs()`, `int.parse(text)`: a method of an extension.
+    return narrowed(typecheckDotOpMethodCall(node, fc, base, dotLeftDenotesTypeName));
   }
   if (!base->is(BaseType::TY_CLASS) && !base->is(BaseType::TY_ENUM)) {
     throw TypeCheckError(node->getSpan(), "Dot operator requires class or enum type, got {}",

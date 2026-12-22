@@ -1,0 +1,50 @@
+// `a[start:end:step]` slices lists and strings as Python does: each part optional, negative
+// positions from the end, out-of-range positions clamped, a negative step walking backwards.
+func check(ok: bool, code: int) {
+  if not ok {
+    exit(code)
+  }
+}
+
+let xs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+check(xs[2:5] == [2, 3, 4], 1)
+check(xs[:3] == [0, 1, 2], 2)
+check(xs[7:] == [7, 8, 9], 3)
+check(xs[::3] == [0, 3, 6, 9], 4)
+check(xs[::-1] == [9, 8, 7, 6, 5, 4, 3, 2, 1, 0], 5)
+check(xs[-3:] == [7, 8, 9] and xs[:-8] == [0, 1], 6)
+check(xs[8:2:-2] == [8, 6, 4], 7)
+check(xs[:] == xs and xs[5:2] == [] and xs[100:] == [], 8)
+check(xs[-100:2] == [0, 1] and xs[1:100:4] == [1, 5, 9], 9)
+check(xs[-1:-4:-1] == [9, 8, 7] and xs[:-11:-5] == [9, 4], 10)
+check(xs.slice(1, 8, 3) == [1, 4, 7], 11)
+
+// Parts are any expressions.
+let n = 4
+check(xs[n - 1:n + 1] == [3, 4] and xs[n:][0] == 4, 12)
+
+let s = "hello world"
+check(s[0:5] == "hello" and s[6:] == "world" and s[-5:] == "world", 20)
+check(s[::-1] == "dlrow olleh" and s[::2] == "hlowrd", 21)
+check(s[100:] == "" and s[3:3] == "" and s[:] == s, 22)
+check(s[4::-2] == "olh", 23)
+check(s.slice(0, 11, 5) == "h d", 24)
+
+// A class takes slices with `operator [](range: Slice)`; `Slice` tells it which positions.
+class Countdown {
+  var size: int
+
+  func operator [](range: Slice) -> list<int> {
+    var out: list<int> = []
+    let start, stop, step = range.indices(self.size)
+    var i = start
+    while step > 0 and i < stop or step < 0 and i > stop {
+      out.push(self.size - i)
+      i += step
+    }
+    return out
+  }
+}
+let c = Countdown(5)
+check(c[1:3] == [4, 3] and c[::-2] == [1, 3, 5], 30)
+check(__slice(null, null, -1).count(5) == 5 and Slice(1, null, 2).count(6) == 3, 31)

@@ -30,6 +30,8 @@ void forEachAstChild(const AST* node, Fn&& fn) {
     return each(llvm::cast<Compound>(node)->getChildren());
   case ASTKind::Enum:
     return each(llvm::cast<Enum>(node)->getMethods());
+  case ASTKind::Extension:
+    return each(llvm::cast<Extension>(node)->getMethods());
   case ASTKind::Class:
     each(llvm::cast<Class>(node)->getFields());
     return each(llvm::cast<Class>(node)->getMethods());
@@ -77,7 +79,7 @@ void forEachAstChild(const AST* node, Fn&& fn) {
     return one(llvm::cast<BinaryOp>(node)->getRight());
   case ASTKind::SubscriptOp:
     one(llvm::cast<SubscriptOp>(node)->getLeft());
-    return one(llvm::cast<SubscriptOp>(node)->getIndex());
+    return each(llvm::cast<SubscriptOp>(node)->getIndices());
   case ASTKind::IsOp:
     return one(llvm::cast<IsOp>(node)->getLeft());
   case ASTKind::CastOp:

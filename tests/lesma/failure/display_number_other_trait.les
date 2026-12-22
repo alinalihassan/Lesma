@@ -1,0 +1,10 @@
+// A number is `Display`, and has no other trait.
+trait Named {
+  func name() -> str
+}
+
+func greet<T: Named>(value: T) -> str {
+  return value.name()
+}
+
+print(greet(3))

@@ -1,0 +1,9 @@
+// `uint8` does not take the methods of `int`.
+extension int {
+  func twice() -> int {
+    return self * 2
+  }
+}
+
+let b: uint8 = 3
+print(b.twice())

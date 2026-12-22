@@ -64,6 +64,69 @@ print(7 / 2.0)
 print(1.0 / 3.0)
 ```
 
+## Methods on numbers and booleans
+
+Numbers and `bool`s have methods, called like any other: `n.abs()`, `2.5.floor()`, `(-3).abs()` (a negative literal needs its parentheses, since `-3.abs()` is `-(3.abs())`). Static ones are called on the type's name: `int.parse("42")`.
+
+```les
+let n = -17
+print(n.abs())
+print(n.clamp(0, 10))
+print(n.str().len())
+print(int.parse("42"))
+print(2.75.floor())
+print(16.0.sqrt())
+print((0.0 / 0.0).isNan())
+```
+
+| Type | Methods |
+| --- | --- |
+| `int` | `abs()`, `min(other)`, `max(other)`, `clamp(low, high)`, `sign()`, `pow(n)`, `isEven()`, `isOdd()`, `isMultipleOf(n)`, `mod(n)`, `floorDiv(n)`, `bitCount()`, `bitLength()`, `str()`, `str(radix)`; static `int.parse(text)`, `int.parse(text, radix)` (an `int?`), `int.maxValue()`, `int.minValue()` |
+| `float` | `abs()`, `min(other)`, `max(other)`, `clamp(low, high)`, `sign()`, `floor()`, `ceil()`, `round()`, `round(digits)`, `trunc()`, `sqrt()`, `pow(x)`, `isNan()`, `isInf()`, `isFinite()`, `isInteger()`, `str()`, `toFixed(digits)`; static `float.parse(text)` (a `float?`), `float.infinity()`, `float.nan()` |
+| `bool` | `str()` |
+| every other number type | `str()` |
+
+`mod` and `floorDiv` round toward negative infinity, as Python's `%` and `//` do, where `%` and `/` round toward zero: `(-7).mod(3)` is 2 while `-7 % 3` is -1. `toFixed(2)` writes a float with exactly two places (`"2.50"`), and `255.str(16)` is `"ff"`.
+
+`floor()`, `ceil()`, `round()` and `trunc()` give a `float`; convert the result with `as int` when you need an integer. Each sized type has only the methods written for it: a `uint8` does not take `int`'s, so convert it with `as int` first. Every number type and `bool` is [`Display`](/docs/language/traits-generics#display), so generic code bounded by `T: Display` takes them.
+
+### Adding methods with `extension`
+
+An extension adds methods to a number type or `bool`. Inside a method, `self` is the value it was called on:
+
+```les
+extension int {
+  func isEven() -> bool {
+    return self % 2 == 0
+  }
+
+  func times(f: func(int)) {
+    for i in range(self) {
+      f(i)
+    }
+  }
+
+  static func fromBits(bits: list<bool>) -> int {
+    var value = 0
+    for bit in bits {
+      value = value * 2
+      if bit {
+        value += 1
+      }
+    }
+    return value
+  }
+}
+
+print(10.isEven())
+3.times(func(i: int) {
+  print("pass ${i}")
+})
+print(int.fromBits([true, false, true]))
+```
+
+The methods are the module's own unless the extension is `export extension`: then every file that imports the module can call them too, as the standard library's are available everywhere. Methods are not passed along, so a file only sees the exported extensions of the modules it imports itself. A class or an enum declares its methods in its own body, so it cannot be extended.
+
 ## Booleans
 
 `bool` has two values, `true` and `false`. Conditions in `if` and `while` must be a `bool`: Lesma does not treat `0`, `""` or `null` as false, so write the comparison out (`if count > 0`, not `if count`).

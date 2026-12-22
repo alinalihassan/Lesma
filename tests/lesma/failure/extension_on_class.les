@@ -1,0 +1,10 @@
+// A class declares its own methods: `extension` is for the built-in types.
+class Point {
+  var x: int
+}
+
+extension Point {
+  func norm() -> int {
+    return self.x
+  }
+}

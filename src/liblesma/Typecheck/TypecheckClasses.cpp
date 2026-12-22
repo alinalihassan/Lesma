@@ -673,6 +673,44 @@ auto Typechecker::visit(const Enum* node) -> void {
   currentGenericTypes = std::move(savedGenerics);
 }
 
+auto Typechecker::isExtensibleBuiltinType(const Type* type) -> bool {
+  return type != nullptr && type->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT,
+                                           BaseType::TY_FLOAT32, BaseType::TY_BOOL});
+}
+
+auto Typechecker::visit(const Extension* node) -> void {
+  Type* target = resolveType(node->getTarget());
+  if (!isExtensibleBuiltinType(target)) {
+    throw TypeCheckError(node->getTarget()->getSpan(),
+                         "`extension` adds methods to a built-in type (a number or `bool`), not to "
+                         "{}{}",
+                         target != nullptr ? target->toString() : "this type",
+                         target != nullptr &&
+                                 target->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})
+                             ? ": declare its methods in its declaration"
+                             : "");
+  }
+  SymbolTable* outerScope = scope;
+  llvm::SaveAndRestore<SymbolTable*> const insertScope(currentMethodInsertScope, outerScope);
+  llvm::SaveAndRestore<Type*> const owner(currentEnumType, target);
+  llvm::SaveAndRestore<bool> const exported(currentClassExported, node->isExported());
+  for (FuncDecl* func : node->getMethods()) {
+    if (func->getName() == "new" || func->getName() == "deinit") {
+      throw TypeCheckError(func->getNameSpan(),
+                           "An extension declares methods; {} values are not constructed or "
+                           "destroyed by `{}`",
+                           target->toString(), func->getName());
+    }
+    scope = scope->createChildBlock();
+    if (!func->getIsStatic()) {
+      scope->insertSymbol(makeSymbol("self", target, ValueCategory::ADDRESSABLE_STORAGE,
+                                     ValueDeclarationKind::PARAMETER, func->getNameSpan()));
+    }
+    llvm::scope_exit const leave([this, outerScope] { scope = outerScope; });
+    visit(func);
+  }
+}
+
 void Typechecker::registerSynthesizedClassConstructor(const Class* node, Type* classTypePtr,
                                                       SymbolTable* outerScope) {
   Type* selfPtrType = types.pointerTo(classTypePtr);
@@ -1424,6 +1462,9 @@ auto Typechecker::traitBoundProblem(const std::string& paramName, Type* concrete
     }
     return fmt::format("Type parameter {} needs the bound `{}: {}` to be used here",
                        concrete->getGenericName(), concrete->getGenericName(), traitName);
+  }
+  if (traitName == "Display" && isExtensibleBuiltinType(concrete)) {
+    return std::nullopt; // every number and `bool` has text, and `str()` (see visitDotOp)
   }
   if (traitName == "Display" &&
       concrete->isOneOf({BaseType::TY_TUPLE, BaseType::TY_ENUM, BaseType::TY_UNION})) {

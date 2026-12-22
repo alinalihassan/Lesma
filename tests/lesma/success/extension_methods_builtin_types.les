@@ -1,0 +1,74 @@
+// Extensions give methods to the built-in value types, written in Lesma: the prelude's
+// (`abs`, `str`, `floor`, ...) and a program's own, called on values, literals and type names.
+import "extension_modules/squares.les"
+
+extension int {
+  func twice() -> int {
+    return self * 2
+  }
+  func plus(other: int) -> int {
+    return self + other
+  }
+  static func answer() -> int {
+    return 42
+  }
+}
+
+// `uint8` is a type of its own: it does not take `int`'s methods.
+extension uint8 {
+  func isAsciiDigit() -> bool {
+    return self >= 48 and self <= 57
+  }
+}
+
+extension bool {
+  func toggled() -> bool {
+    return not self
+  }
+}
+
+extension float {
+  func half() -> float {
+    return self / 2.0
+  }
+}
+
+// Methods are found from functions declared before the extension too.
+func useEarly(n: int) -> int {
+  return n.twice().plus(1)
+}
+
+func check(ok: bool, code: int) {
+  if not ok {
+    exit(code)
+  }
+}
+
+check(useEarly(5) == 11, 1)
+check(7.twice() == 14, 2)
+check((-3).twice() == -6, 3)
+check(int.answer() == 42, 4)
+let digit: uint8 = 55
+check(digit.isAsciiDigit(), 5)
+check(not (65 as uint8).isAsciiDigit(), 6)
+check(false.toggled(), 7)
+check(3.0.half() == 1.5, 8)
+
+// The prelude's.
+check((-4).abs() == 4 and 4.abs() == 4, 10)
+check(3.min(9) == 3 and 3.max(9) == 9, 11)
+check(12.clamp(0, 10) == 10 and (-1).clamp(0, 10) == 0 and 5.clamp(0, 10) == 5, 12)
+check((-2).sign() == -1 and 0.sign() == 0 and 9.sign() == 1, 13)
+check(42.str() == "42" and (-7).str() == "-7", 14)
+check(int.parse("17") == 17 and int.parse("x") == null, 15)
+check(2.7.floor() == 2.0 and 2.1.ceil() == 3.0 and 2.5.round() == 3.0, 16)
+check((-2.7).trunc() == -2.0 and 16.0.sqrt() == 4.0, 17)
+check((0.0 / 0.0).isNan() and not 1.0.isNan(), 18)
+check((1.0 / 0.0).isInf() and not (1.0 / 0.0).isFinite() and 1.5.isFinite(), 19)
+check((-1.5).abs() == 1.5 and 1.5.min(0.5) == 0.5 and 1.5.max(2.5) == 2.5, 20)
+check(float.parse("2.5") == 2.5 and float.parse("") == null, 21)
+check(0.5.str() == "0.5" and true.str() == "true" and false.str() == "false", 22)
+
+// An imported module's `export extension`, and code of that module using its own private one.
+check(9.squared() == 81, 30)
+check(squares.cube(3) == 27, 31)

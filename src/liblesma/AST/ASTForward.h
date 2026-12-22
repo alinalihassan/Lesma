@@ -9,6 +9,7 @@ class Compound;
 class Import;
 class TypeAlias;
 class Enum;
+class Extension;
 class AST;
 class Class;
 class TraitDecl;

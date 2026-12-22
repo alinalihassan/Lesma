@@ -390,9 +390,9 @@ private:
            signature->toString());
     }
     std::string const name =
-        MangleUtils::getFunctionMangledName(
-            span, decl->getName(), parameterTypes(signature),
-            ownerNominal != nullptr ? ownerNominal->getDisplayName() : "", mod.prefix) +
+        MangleUtils::getFunctionMangledName(span, decl->getName(), parameterTypes(signature),
+                                            ownerNominal != nullptr ? ownerName(ownerNominal) : "",
+                                            mod.prefix) +
         suffix;
     // A module's own function comes with the module's object; an instantiation is made here,
     // unless one of those objects has it.
@@ -433,6 +433,11 @@ private:
       }
     }
     return Callee{.name = name, .signature = signature};
+  }
+  /// The type a method's mangled name is qualified with: a class's or enum's name, or the
+  /// built-in type an extension gives the method to (`int`, `uint8`).
+  static auto ownerName(const Type* owner) -> std::string {
+    return owner->getDisplayName().empty() ? owner->toString() : owner->getDisplayName();
   }
   /// The program's own error (not this backend's): it calls generic code with types the code
   /// does not check for.
@@ -762,6 +767,10 @@ private:
         }
       } else if (auto* enumeration = llvm::dyn_cast<Enum>(stmt)) {
         for (FuncDecl* method : enumeration->getMethods()) {
+          require(method, stmt->getSpan());
+        }
+      } else if (auto* extension = llvm::dyn_cast<Extension>(stmt)) {
+        for (FuncDecl* method : extension->getMethods()) {
           require(method, stmt->getSpan());
         }
       }
@@ -1538,6 +1547,7 @@ private:
     case ASTKind::FuncDecl:
     case ASTKind::Class:
     case ASTKind::Enum:
+    case ASTKind::Extension:
     case ASTKind::Import:
     case ASTKind::ReExport:
     case ASTKind::TypeAlias:
@@ -1818,18 +1828,27 @@ private:
     if (auto* subscript = llvm::dyn_cast<SubscriptOp>(target)) {
       emitBlock(inNewBlock([&] {
                   ExprId base = lowerExpr(subscript->getLeft());
-                  ExprId index = lowerExpr(subscript->getIndex());
+                  Args indices = lowerSubscriptIndices(subscript);
                   ExprId value = INVALID_ID;
                   if (compound) {
                     LocalId const heldBase = held(base, "base");
-                    LocalId const heldIndex = held(index, "index");
+                    std::vector<LocalId> heldIndices;
+                    for (ExprId index : indices) {
+                      heldIndices.push_back(held(index, "index"));
+                    }
+                    auto readIndices = [&] {
+                      Args read;
+                      for (LocalId index : heldIndices) {
+                        read.push_back(readLocal(index, span));
+                      }
+                      return read;
+                    };
                     base = readLocal(heldBase, span);
-                    index = readLocal(heldIndex, span);
+                    indices = readIndices();
                     ExprId const assigned = makeValue();
                     value = combineForAssignment(
                         node,
-                        lowerSubscriptRead(subscript, readLocal(heldBase, span),
-                                           readLocal(heldIndex, span)),
+                        lowerSubscriptRead(subscript, readLocal(heldBase, span), readIndices()),
                         assigned);
                   } else {
                     value = makeValue();
@@ -1837,26 +1856,27 @@ private:
                   Type* const baseType = typeOfExpr(base);
                   if (baseType->is(BaseType::TY_ARRAY)) {
                     emit(span,
-                         ExprStmt{.value = makeExpr(
-                                      voidType(), span,
-                                      CallIntrinsic{.id = IntrinsicId::BufferSet,
-                                                    .typeArgs = {baseType->getElementType()},
-                                                    .args = {base, index,
-                                                             convert(value,
-                                                                     baseType->getElementType(),
-                                                                     span)}})});
+                         ExprStmt{
+                             .value = makeExpr(
+                                 voidType(), span,
+                                 CallIntrinsic{
+                                     .id = IntrinsicId::BufferSet,
+                                     .typeArgs = {baseType->getElementType()},
+                                     .args = {base, indices.front(),
+                                              convert(value, baseType->getElementType(), span)}})});
                   } else if (Value* setter = subscript->getSetterMethod()) {
-                    emit(span,
-                         ExprStmt{.value = checkIfThrows(
-                                      setter, callMethod(setter, base, {index, value}, {}, span),
-                                      span)});
+                    indices.push_back(value);
+                    emit(span, ExprStmt{.value = checkIfThrows(
+                                            setter,
+                                            callMethod(setter, base, std::move(indices), {}, span),
+                                            span)});
                   } else {
                     // The prelude's collections, whose `[]=` the typechecker knows without
                     // looking it up.
-                    emit(span,
-                         ExprStmt{.value = callNamedMethod(
-                                      base, std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
-                                      {index, value}, span)});
+                    indices.push_back(value);
+                    emit(span, ExprStmt{.value = callNamedMethod(
+                                            base, std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
+                                            std::move(indices), span)});
                   }
                 }),
                 span);
@@ -2261,8 +2281,8 @@ private:
       break;
     case ASTKind::SubscriptOp: {
       auto* subscript = llvm::cast<SubscriptOp>(expr);
-      value = lowerSubscriptRead(subscript, lowerExpr(subscript->getLeft()),
-                                 lowerExpr(subscript->getIndex()));
+      ExprId const base = lowerExpr(subscript->getLeft());
+      value = lowerSubscriptRead(subscript, base, lowerSubscriptIndices(subscript));
       break;
     }
     case ASTKind::DotOp:
@@ -2914,7 +2934,16 @@ private:
     return rewrapUnion(value, result, span); // every other member is one of the result's
   }
 
-  auto lowerSubscriptRead(const SubscriptOp* node, ExprId base, ExprId index) -> ExprId {
+  /// The indices of `a[i, j]`, in order (a slice is a call of `__slice`).
+  auto lowerSubscriptIndices(const SubscriptOp* node) -> Args {
+    Args indices;
+    for (Expression* index : node->getIndices()) {
+      indices.push_back(lowerExpr(index));
+    }
+    return indices;
+  }
+
+  auto lowerSubscriptRead(const SubscriptOp* node, ExprId base, Args indices) -> ExprId {
     llvm::SMRange const span = node->getSpan();
     Type* const baseType = typeOfExpr(base);
     if (baseType->is(BaseType::TY_TUPLE)) {
@@ -2932,13 +2961,14 @@ private:
       return makeExpr(baseType->getElementType(), span,
                       CallIntrinsic{.id = IntrinsicId::BufferGet,
                                     .typeArgs = {baseType->getElementType()},
-                                    .args = {base, convert(index, intType(), span)}});
+                                    .args = {base, convert(indices.front(), intType(), span)}});
     }
     if (Value* method = node->getOperatorMethod()) {
-      return callMethod(method, base, {index}, {}, span);
+      return callMethod(method, base, std::move(indices), {}, span);
     }
     // The prelude's collections, whose `[]` the typechecker knows without looking it up.
-    return callNamedMethod(base, std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {index}, span);
+    return callNamedMethod(base, std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, std::move(indices),
+                           span);
   }
 
   // ── Calls ──────────────────────────────────────────────────────────────────

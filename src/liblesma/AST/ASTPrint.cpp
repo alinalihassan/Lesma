@@ -248,7 +248,7 @@ auto AST::toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTa
   case ASTKind::SubscriptOp: {
     const auto* n = llvm::cast<SubscriptOp>(this);
     return operandToString(n->getLeft(), srcMgr, prefix, isTail) + "[" +
-           n->getIndex()->toString(srcMgr, prefix, isTail) + "]";
+           joinInline(n->getIndices(), srcMgr, prefix, isTail) + "]";
   }
   case ASTKind::IsOp: {
     const auto* n = llvm::cast<IsOp>(this);
@@ -370,6 +370,11 @@ auto AST::toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTa
     }
     return fmt::format("{}: {}\n{}{}", label("Class"), n->getIdentifier(), fieldsStr,
                        joinTree(methods, srcMgr, inner));
+  }
+  case ASTKind::Extension: {
+    const auto* n = llvm::cast<Extension>(this);
+    return fmt::format("{}: {}\n{}", label("Extension"), n->getTarget()->getName(),
+                       joinTree(n->getMethods(), srcMgr, childPrefix(prefix, isTail)));
   }
   case ASTKind::Statement:
   case ASTKind::Expression:
