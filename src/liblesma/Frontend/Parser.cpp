@@ -638,6 +638,10 @@ auto Parser::parseCallArguments(bool& spread) -> std::vector<std::unique_ptr<Exp
       error(peek(), "A pack (`args...`) is the last argument");
     }
     exprs.push_back(parseExpression());
+    if (auto* address = llvm::dyn_cast<UnaryOp>(exprs.back().get());
+        address != nullptr && address->getOperator() == TokenType::AMPERSAND) {
+      address->markCallArgument();
+    }
     spread = advanceIfMatchAny<TokenType::ELLIPSIS>();
   });
   return exprs;
@@ -902,6 +906,7 @@ auto Parser::parseLambda() -> std::unique_ptr<Expression> {
   });
   std::vector<GenericParamDecl> genericParams = parseGenericParamList();
   std::vector<std::unique_ptr<Parameter>> parameters = parseParameterList(false, true).parameters;
+  rejectInoutParameters(parameters, "A lambda");
 
   std::unique_ptr<TypeExpr> returnType;
   if (advanceIfMatchAny<TokenType::ARROW>()) {
@@ -1848,7 +1853,17 @@ auto Parser::parseParameterList(bool allowVarargsEllipsis, bool allowPack)
     std::unique_ptr<Expression> defaultVal;
     std::unique_ptr<TypeExpr> type;
     auto* paramIdent = consume(TokenType::IDENTIFIER);
+    bool inout = false;
     if (advanceIfMatchAny<TokenType::COLON>()) {
+      // `x: inout T`: `inout` is a keyword only here, before a parameter's type.
+      if (check(TokenType::IDENTIFIER) && peek()->lexeme == "inout" &&
+          !check(TokenType::COMMA, 1) && !check(TokenType::RIGHT_PAREN, 1) &&
+          !check(TokenType::EQUAL, 1) && !check(TokenType::LESS, 1) &&
+          !check(TokenType::DOT, 1) && !check(TokenType::QUESTION, 1) &&
+          !check(TokenType::ELLIPSIS, 1) && !check(TokenType::PIPE, 1)) {
+        advance();
+        inout = true;
+      }
       type = parseType();
       if (advanceIfMatchAny<TokenType::ELLIPSIS>()) {
         const Token* ellipsis = previous();
@@ -1876,7 +1891,14 @@ auto Parser::parseParameterList(bool allowVarargsEllipsis, bool allowPack)
         }
       }
     }
+    if (inout && (takesVariadic || takesPack)) {
+      error(paramIdent, "An `inout` parameter cannot be variadic");
+    }
     if (advanceIfMatchAny<TokenType::EQUAL>()) {
+      if (inout) {
+        error(previous(), "An `inout` parameter has no default value: the call names the place "
+                          "it changes (`&x`)");
+      }
       skipNewlines();
       defaultVal = parseExpression();
     }
@@ -1887,9 +1909,19 @@ auto Parser::parseParameterList(bool allowVarargsEllipsis, bool allowPack)
     result.parameters.push_back(std::make_unique<Parameter>(paramIdent->str(), paramIdent->span,
                                                             std::move(type), takesVariadic,
                                                             std::move(defaultVal)));
+    result.parameters.back()->inout = inout;
   });
   consume(TokenType::RIGHT_PAREN);
   return result;
+}
+
+auto Parser::rejectInoutParameters(const std::vector<std::unique_ptr<Parameter>>& parameters,
+                                   std::string_view what) -> void {
+  for (const auto& parameter : parameters) {
+    if (parameter->inout) {
+      error(parameter->nameSpan, fmt::format("{} takes no `inout` parameter", what));
+    }
+  }
 }
 
 auto Parser::parseThrowsClause() -> ThrowsClause {
@@ -2067,6 +2099,16 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   std::vector<GenericParamDecl> genericParams = parseGenericParamList(true);
 
   auto [parameters, varargs] = parseParameterList(externFunc);
+  if (externFunc) {
+    rejectInoutParameters(parameters, "An extern function (C takes a pointer, `*T`, where Lesma "
+                                      "takes `inout`; `&x` passes one)");
+  } else if (overloadGlyphSpan.isValid()) {
+    rejectInoutParameters(parameters, "An operator");
+  } else if ((inClass || inEnum) && (functionName == "new" || functionName == "deinit")) {
+    rejectInoutParameters(parameters, "A constructor");
+  } else if (asyncFunc) {
+    rejectInoutParameters(parameters, "An async function");
+  }
 
   if (overloadGlyphSpan.isValid() && !parameters.empty() && parameters.back()->variadic) {
     error(parameters.back()->nameSpan, "An operator takes no variadic parameter");
@@ -2686,6 +2728,7 @@ auto Parser::parseTraitMethodDeclaration() -> std::unique_ptr<FuncDecl> {
     error(peek(), "Generic parameters are not allowed on trait requirement methods");
   }
   std::vector<std::unique_ptr<Parameter>> parameters = parseParameterList(false).parameters;
+  rejectInoutParameters(parameters, "A trait requirement");
   ThrowsClause throwsClause = parseThrowsClause();
   std::unique_ptr<TypeExpr> returnType = parseReturnTypeOrVoid();
   // Requirement: signature only, or default body `{ ... }`.

@@ -1021,7 +1021,7 @@ private:
         parts.push_back(formatType(parameter->type->getTypeArgs()[0]));
         parts.push_back(docText("..."));
       } else if (parameter->type != nullptr) {
-        parts.push_back(docText(": "));
+        parts.push_back(docText(parameter->inout ? ": inout " : ": "));
         parts.push_back(formatType(parameter->type.get()));
       }
       if (parameter->defaultVal != nullptr) {

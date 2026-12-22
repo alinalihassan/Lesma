@@ -63,6 +63,15 @@ public:
     return it->second;
   }
 
+  /** `inout element` (`TY_INOUT`). */
+  auto inoutOf(Type* element) -> Type* {
+    auto [it, inserted] = inouts.try_emplace(element, nullptr);
+    if (inserted) {
+      it->second = cache(std::make_unique<Type>(BaseType::TY_INOUT, nullptr, element));
+    }
+    return it->second;
+  }
+
   /** `__buffer<element>` (`TY_ARRAY`). */
   auto arrayOf(Type* element) -> Type* {
     auto [it, inserted] = arrays.try_emplace(element, nullptr);
@@ -79,14 +88,16 @@ public:
     primitives.fill(nullptr);
     integers.clear();
     pointers.clear();
+    inouts.clear();
     arrays.clear();
   }
 
 private:
   CacheFn cache;
-  std::array<Type*, static_cast<std::size_t>(BaseType::TY_UNION) + 1U> primitives{};
+  std::array<Type*, static_cast<std::size_t>(BaseType::TY_INOUT) + 1U> primitives{};
   std::unordered_map<std::uint32_t, Type*> integers;
   std::unordered_map<const Type*, Type*> pointers;
+  std::unordered_map<const Type*, Type*> inouts;
   std::unordered_map<const Type*, Type*> arrays;
 };
 

@@ -1,0 +1,4 @@
+// An `inout` parameter has no default: the call names the place it changes.
+func bump(n: inout int = 3) {
+  n += 1
+}

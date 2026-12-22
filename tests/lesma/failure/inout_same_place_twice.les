@@ -1,0 +1,8 @@
+// One place passed twice with `&`: which value it keeps would depend on the order of the stores.
+func swap(a: inout int, b: inout int) {
+  let t = a
+  a = b
+  b = t
+}
+var x = 1
+swap(&x, &x)

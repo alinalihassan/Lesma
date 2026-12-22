@@ -602,7 +602,32 @@ auto Typechecker::typeAsPtrIfClassForOverload(Type* t) -> Type* {
   return t != nullptr && t->is(BaseType::TY_CLASS) ? types.pointerTo(t) : t;
 }
 
+auto Typechecker::rejectPlacePassedTwice(const FuncCall* fc) -> void {
+  // `swap(&x, &x)`: the function would change one place through two parameters, and which value
+  // the place keeps would depend on the order they are stored back in.
+  std::vector<std::pair<llvm::StringRef, const Expression*>> places;
+  for (const Expression* argument : fc->getArguments()) {
+    const auto* address = llvm::dyn_cast<UnaryOp>(argument);
+    if (address == nullptr || !address->isCallArgument()) {
+      continue;
+    }
+    llvm::SMRange const span = address->getExpression()->getSpan();
+    llvm::StringRef const text(span.Start.getPointer(),
+                               span.End.getPointer() - span.Start.getPointer());
+    for (const auto& [other, otherArgument] : places) {
+      if (other == text) {
+        throw TypeCheckError(argument->getSpan(),
+                             "`&{}` is passed twice: a call may change a place through one "
+                             "argument only",
+                             text.str());
+      }
+    }
+    places.emplace_back(text, argument);
+  }
+}
+
 auto Typechecker::overloadArgTypesFromCall(const FuncCall* fc) -> std::vector<Type*> {
+  rejectPlacePassedTwice(fc);
   const std::vector<Expression*> args = fc->getArguments();
   std::vector<Type*> argTypes;
   argTypes.reserve(args.size());

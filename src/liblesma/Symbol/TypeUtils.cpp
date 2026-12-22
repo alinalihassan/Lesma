@@ -355,6 +355,7 @@ auto mentionsPack(Type const* type) -> bool {
     return type->isPack();
   case BaseType::TY_PTR:
   case BaseType::TY_ARRAY:
+  case BaseType::TY_INOUT:
     return mentionsPack(type->getElementType());
   case BaseType::TY_FUNCTION:
   case BaseType::TY_TUPLE:
@@ -455,6 +456,7 @@ auto typeContainsGeneric(Type* type, GenericCheckMode mode) -> bool {
     switch (cur->getBaseType()) {
     case BaseType::TY_PTR:
     case BaseType::TY_ARRAY:
+    case BaseType::TY_INOUT:
       return self(self, cur->getElementType());
     case BaseType::TY_FUNCTION:
       return anyField(cur->getFields()) || self(self, cur->getReturnType());
@@ -522,6 +524,11 @@ auto substituteType(Type* t, const std::unordered_map<std::string, Type*>& env,
     return hooks.onTraitExistential ? hooks.onTraitExistential(t, env, active) : t;
   case BaseType::TY_PTR:
     return t->getElementType() != nullptr ? hooks.pointerTo(sub(t->getElementType())) : t;
+  case BaseType::TY_INOUT:
+    return t->getElementType() != nullptr
+               ? hooks.cacheType(
+                     std::make_unique<Type>(BaseType::TY_INOUT, nullptr, sub(t->getElementType())))
+               : t;
   case BaseType::TY_ARRAY: {
     if (t->getElementType() == nullptr) {
       return t;

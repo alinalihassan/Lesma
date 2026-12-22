@@ -80,7 +80,7 @@
         },
         {
           "name": "keyword.other.lesma",
-          "match": "\\b(export|class|enum|type|extern|trait|impl|private|overload|async|throws)\\b"
+          "match": "\\b(export|class|enum|type|extern|trait|impl|private|overload|async|throws|inout)\\b"
         },
         {
           "name": "keyword.implicit.lesma",

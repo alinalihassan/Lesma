@@ -1,0 +1,4 @@
+// `&x` goes to an `inout` parameter or a C pointer, not to a generic `T`.
+func generic<T>(x: T) {}
+var n = 1
+generic(&n)

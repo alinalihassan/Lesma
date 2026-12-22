@@ -1,0 +1,6 @@
+// `&x` lets the function change `x`, so a `let` cannot be passed.
+func bump(n: inout int) {
+  n += 1
+}
+let x = 1
+bump(&x)

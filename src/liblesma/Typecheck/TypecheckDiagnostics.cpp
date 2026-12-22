@@ -341,6 +341,18 @@ void Typechecker::warnIfLossyConversion(llvm::SMRange span, Type* from, Type* to
 }
 
 auto Typechecker::notAssignableHint(Type* from, Type* to) -> std::string {
+  if (to != nullptr && to->is(BaseType::TY_INOUT) &&
+      (from == nullptr || !from->is(BaseType::TY_INOUT))) {
+    return " (an `inout` parameter changes a place of the caller's: pass one, `&x`)";
+  }
+  if (from != nullptr && to != nullptr && from->is(BaseType::TY_INOUT) &&
+      to->is(BaseType::TY_INOUT)) {
+    return " (an `inout` parameter takes a place of exactly its type: the function may store any "
+           "value of it there)";
+  }
+  if (from != nullptr && from->is(BaseType::TY_INOUT)) {
+    return " (`&x` is for an `inout` parameter, or a C function's pointer parameter)";
+  }
   // `let b: uint8 = n` with an `int`: numbers convert on their own only without loss.
   auto isNumber = [](Type* type) -> bool {
     return type != nullptr && (type->is(BaseType::TY_INT) || type->isFloatingPoint());

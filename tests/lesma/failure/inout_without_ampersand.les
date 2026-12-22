@@ -1,0 +1,6 @@
+// An `inout` parameter takes a place, written `&x`: a plain value is an error.
+func bump(n: inout int) {
+  n += 1
+}
+var x = 1
+bump(x)

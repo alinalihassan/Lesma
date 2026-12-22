@@ -1,0 +1,6 @@
+// An `inout int` takes exactly an `int` place: the function may store any `int` in it.
+func bump(n: inout int) {
+  n += 1
+}
+var b: uint8 = 1
+bump(&b)

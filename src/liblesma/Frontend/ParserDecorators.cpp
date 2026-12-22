@@ -375,6 +375,11 @@ auto Parser::lowerDecoratedFunction(std::unique_ptr<FuncDecl> original,
       (name == "new" || name == "deinit" || original->getOverloadGlyphSpan().isValid())) {
     error(at, fmt::format("A constructor, `deinit` or operator {}", onlyBuiltin));
   }
+  for (const Parameter* parameter : original->getParameters()) {
+    if (parameter->inout) {
+      error(at, fmt::format("A function with an `inout` parameter {}", onlyBuiltin));
+    }
+  }
 
   std::string const suffix = fmt::format("{}_{}", name, decoratedFunctionCount++);
   std::string const hiddenName = std::string{UNDECORATED_PREFIX} + suffix;

@@ -297,6 +297,9 @@ private:
   /// varargs marker.
   /// With \p allowPack (a lambda), the last parameter may be a pack: `args: A...`; otherwise
   /// (a named function, not an extern) it may be variadic: `xs: T...` (Parameter::variadic).
+  /// Reports each `inout` parameter of \p parameters: \p what ("A lambda") takes none.
+  auto rejectInoutParameters(const std::vector<std::unique_ptr<Parameter>>& parameters,
+                             std::string_view what) -> void;
   auto parseParameterList(bool allowVarargsEllipsis, bool allowPack = false)
       -> ParameterListParseResult;
   /** `-> T`, or a `void` type (at the token before) when there is no arrow. */

@@ -143,6 +143,21 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
     return SymbolTable::matchGenericParameter(formal, arg, genericBindings, lookupKind,
                                               activePairs);
   };
+  // `&place` (`inout T`) is taken by an `inout T` parameter, with exactly `T` (the function may
+  // store any `T` into the place: a subclass's or a wider number's place could not hold it), or
+  // by a raw pointer to `T` (a C function's out-parameter), and by nothing else; an `inout`
+  // parameter takes nothing but `&place`.
+  if (formalTy->is(BaseType::TY_INOUT) || argTy->is(BaseType::TY_INOUT)) {
+    Type* const formalElement = formalTy->getElementType();
+    Type* const argElement = argTy->getElementType();
+    bool const formalTakesPlace =
+        formalTy->is(BaseType::TY_INOUT) || (formalTy->isRawPointer() && formalElement != nullptr);
+    if (!argTy->is(BaseType::TY_INOUT) || !formalTakesPlace || argElement == nullptr) {
+      return false;
+    }
+    return SymbolTable::typeContainsGeneric(formalElement) ? match(formalElement, argElement)
+                                                           : formalElement->isEqual(argElement);
+  }
   auto matchFields = [&]() -> bool {
     return std::ranges::equal(
         formalTy->getFields(), argTy->getFields(),

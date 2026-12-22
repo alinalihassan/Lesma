@@ -230,8 +230,50 @@ private:
 
   /// A type as values of it are passed and stored: an object by pointer.
   auto valueType(Type* type) -> Type* {
+    if (type != nullptr && type->is(BaseType::TY_INOUT)) {
+      // `&place` given to a raw pointer parameter: the place's address.
+      return types.pointerTo(valueType(type->getElementType()));
+    }
     return type != nullptr && type->is(BaseType::TY_CLASS) ? types.pointerTo(type) : type;
   }
+
+  /// \p signature as the function is lowered: an `inout` parameter is passed as a value, and the
+  /// function returns, after its own result, the final value of each (`func(inout int) -> str`
+  /// is `func(int) -> (str, int)`). Other signatures are themselves.
+  auto loweredSignature(Type* signature) -> Type* {
+    if (signature == nullptr || !signature->is(BaseType::TY_FUNCTION) ||
+        llvm::none_of(signature->getFields(), [](Field* field) {
+          return field->type != nullptr && field->type->is(BaseType::TY_INOUT);
+        })) {
+      return signature;
+    }
+    if (auto known = loweredSignatures.find(signature); known != loweredSignatures.end()) {
+      return known->second;
+    }
+    std::vector<std::unique_ptr<Field>> parameters;
+    std::vector<Type*> results;
+    if (!isVoid(signature->getReturnType())) {
+      results.push_back(valueType(signature->getReturnType()));
+    }
+    for (Field* field : signature->getFields()) {
+      Type* type = field->type;
+      if (type != nullptr && type->is(BaseType::TY_INOUT)) {
+        type = type->getElementType();
+        results.push_back(valueType(type));
+      }
+      parameters.push_back(std::make_unique<Field>(field->name, type));
+    }
+    auto result = TypeUtils::makePackTuple(results);
+    auto lowered = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(parameters));
+    lowered->setReturnType(result.get());
+    lowered->setThrowsSpec(signature->getThrowsSpec());
+    program.extraTypes.push_back(std::move(result));
+    Type* const made = lowered.get();
+    program.extraTypes.push_back(std::move(lowered));
+    loweredSignatures[signature] = made;
+    return made;
+  }
+  std::unordered_map<const Type*, Type*> loweredSignatures;
   auto boolType() -> Type* { return types.primitive(BaseType::TY_BOOL); }
   auto voidType() -> Type* { return types.primitive(BaseType::TY_VOID); }
   auto intType() -> Type* { return types.integer(64, true); }
@@ -394,6 +436,7 @@ private:
             span, decl->getName(), parameterTypes(signature),
             ownerNominal != nullptr ? ownerNominal->getDisplayName() : "", mod.prefix) +
         suffix;
+    signature = loweredSignature(signature);
     // A module's own function comes with the module's object; an instantiation is made here,
     // unless one of those objects has it.
     bool const prebuilt = instantiation ? isShippedInstantiation(name) : isPrebuilt(mod.path);
@@ -495,6 +538,13 @@ private:
     std::vector<DeferScope> deferScopes;
     /// A `func new?`: it returns whether it built the object.
     bool failableConstructor = false;
+    /// A function with `inout` parameters: their locals, whose final values it returns after
+    /// its own result (of type \c declaredResult; see loweredSignature).
+    std::vector<LocalId> inoutParams;
+    Type* declaredResult = nullptr;
+    /// The calls being lowered that pass `&place` to an `inout` parameter: for each, how to
+    /// store the parameter's final value back into its place, in parameter order.
+    std::vector<std::vector<std::function<void(ExprId)>>> inoutStores;
   };
   std::vector<FunctionContext> contexts;
   std::uint32_t temporaryCount = 0;
@@ -621,7 +671,11 @@ private:
           fail(decl->getSpan(), "parameter '{}' of '{}' has no symbol", param->name,
                decl->getName());
         }
-        f.locals[index].isMutable = paramSymbol->getMutability();
+        if (param->inout) {
+          context.inoutParams.push_back(index);
+          f.locals[index].isMutable = true;
+        }
+        f.locals[index].isMutable = f.locals[index].isMutable || paramSymbol->getMutability();
         f.locals[index].isBoxed = paramSymbol->needsSharedBox();
         f.locals[index].isNonNull = isObjectAsWritten(param->type.get(), f.locals[index].type);
         context.locals[paramSymbol] = index;
@@ -632,6 +686,10 @@ private:
           isObjectAsWritten(decl->getReturnType(), f.returnType) && !decl->canThrow();
     }
     context.failableConstructor = decl->isFailable();
+    if (!context.inoutParams.empty()) {
+      Type* const declaredResult = symbol->getType()->getReturnType();
+      context.declaredResult = isVoid(declaredResult) ? voidType() : valueType(declaredResult);
+    }
     contexts.push_back(std::move(context));
     if (fn().isConstructor) {
       storeFieldDefaults(request.owner, request.bindings, decl->getSpan());
@@ -640,7 +698,26 @@ private:
     if (ctx().failableConstructor) {
       emit(decl->getSpan(), ReturnStmt{makeExpr(boolType(), decl->getSpan(), ConstBool{true})});
     }
+    if (!ctx().inoutParams.empty() && isVoid(ctx().declaredResult)) {
+      // The end of a function without a result: what it leaves in its `inout` parameters.
+      emit(decl->getSpan(), ReturnStmt{withInoutResults(INVALID_ID, decl->getSpan())});
+    }
     contexts.pop_back();
+  }
+
+  /// What a function with `inout` parameters returns: \p result (none for a function without
+  /// one), then the final value of each `inout` parameter (see loweredSignature).
+  auto withInoutResults(ExprId result, llvm::SMRange span) -> ExprId {
+    llvm::SmallVector<ExprId, 4> elements;
+    if (result != INVALID_ID && !isVoid(typeOfExpr(result))) {
+      elements.push_back(result);
+    } else if (result != INVALID_ID) {
+      emit(span, ExprStmt{.value = result});
+    }
+    for (LocalId param : ctx().inoutParams) {
+      elements.push_back(readLocal(param, span));
+    }
+    return makeExpr(fn().returnType, span, TupleMake{std::move(elements)});
   }
 
   /// Whether a parameter or result written as \p written, of type \p type here, is an object:
@@ -1464,10 +1541,12 @@ private:
                                                   ConstBool{ret->getValue() == nullptr})});
         return;
       }
+      Type* const resultType =
+          ctx().inoutParams.empty() ? fn().returnType : ctx().declaredResult;
       if (ret->getValue() != nullptr) {
         value = lowerExpr(ret->getValue());
-        if (!isVoid(fn().returnType)) {
-          value = convert(value, fn().returnType, stmt->getSpan());
+        if (!isVoid(resultType)) {
+          value = convert(value, resultType, stmt->getSpan());
         }
       }
       if (fn().isCoroutine) {
@@ -1499,6 +1578,10 @@ private:
           value = INVALID_ID;
         }
         runDeferredForExit(/*toLoop=*/false);
+      }
+      if (!ctx().inoutParams.empty()) {
+        // After what was deferred, which may change the parameters too.
+        value = withInoutResults(value, stmt->getSpan());
       }
       emit(stmt->getSpan(), ReturnStmt{value});
       return;
@@ -1834,30 +1917,7 @@ private:
                   } else {
                     value = makeValue();
                   }
-                  Type* const baseType = typeOfExpr(base);
-                  if (baseType->is(BaseType::TY_ARRAY)) {
-                    emit(span,
-                         ExprStmt{.value = makeExpr(
-                                      voidType(), span,
-                                      CallIntrinsic{.id = IntrinsicId::BufferSet,
-                                                    .typeArgs = {baseType->getElementType()},
-                                                    .args = {base, index,
-                                                             convert(value,
-                                                                     baseType->getElementType(),
-                                                                     span)}})});
-                  } else if (Value* setter = subscript->getSetterMethod()) {
-                    emit(span,
-                         ExprStmt{.value = checkIfThrows(
-                                      setter, callMethod(setter, base, {index, value}, {}, span),
-                                      span)});
-                  } else {
-                    // The prelude's collections, whose `[]=` the typechecker knows without
-                    // looking it up.
-                    emit(span,
-                         ExprStmt{.value = callNamedMethod(
-                                      base, std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
-                                      {index, value}, span)});
-                  }
+                  storeSubscript(subscript, base, index, value, span);
                 }),
                 span);
       return;
@@ -1929,6 +1989,140 @@ private:
     emit(span, IfStmt{.cond = makeExpr(boolType(), span,
                                        UnaryOp{.op = UnaryOpKind::Not, .operand = inPlace}),
                       .thenBlock = copied});
+  }
+
+  /// `base[index] = value` for the subscript \p subscript, whose parts are evaluated.
+  auto storeSubscript(const SubscriptOp* subscript, ExprId base, ExprId index, ExprId value,
+                      llvm::SMRange span) -> void {
+    Type* const baseType = typeOfExpr(base);
+    if (baseType->is(BaseType::TY_ARRAY)) {
+      emit(span, ExprStmt{.value = makeExpr(
+                              voidType(), span,
+                              CallIntrinsic{.id = IntrinsicId::BufferSet,
+                                            .typeArgs = {baseType->getElementType()},
+                                            .args = {base, index,
+                                                     convert(value, baseType->getElementType(),
+                                                             span)}})});
+    } else if (Value* setter = subscript->getSetterMethod()) {
+      emit(span, ExprStmt{.value = checkIfThrows(
+                              setter, callMethod(setter, base, {index, value}, {}, span), span)});
+    } else {
+      // The prelude's collections, whose `[]=` the typechecker knows without looking it up.
+      emit(span, ExprStmt{.value = callNamedMethod(
+                              base, std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
+                              {index, value}, span)});
+    }
+  }
+
+  /// The argument `&place` of a call, for an `inout` parameter: the place's value, read where
+  /// the argument is; the place gets the parameter's final value back after the call (each
+  /// part of the place, an object or an index, is evaluated once, here).
+  auto lowerInoutArgument(const Expression* argument) -> ExprId {
+    auto* address = llvm::dyn_cast<lesma::UnaryOp>(argument);
+    if (address == nullptr || address->getOperator() != TokenType::AMPERSAND ||
+        ctx().inoutStores.empty()) {
+      fail(argument->getSpan(), "an `inout` parameter given something other than `&place`");
+    }
+    const Expression* const target = address->getExpression();
+    llvm::SMRange const span = argument->getSpan();
+    auto held = [&](ExprId part, const char* purpose) -> LocalId {
+      LocalId const local = newLocal(typeOfExpr(part), span, purpose);
+      initLocal(local, part, span);
+      return local;
+    };
+    if (auto* subscript = llvm::dyn_cast<SubscriptOp>(target)) {
+      LocalId const base = held(lowerExpr(subscript->getLeft()), "base");
+      LocalId const index = held(lowerExpr(subscript->getIndex()), "index");
+      ctx().inoutStores.back().push_back([this, subscript, base, index, span](ExprId value) {
+        storeSubscript(subscript, readLocal(base, span), readLocal(index, span), value, span);
+      });
+      return lowerSubscriptRead(subscript, readLocal(base, span), readLocal(index, span));
+    }
+    if (auto* dot = llvm::dyn_cast<DotOp>(target); dot != nullptr && readsUnion(dot->getLeft())) {
+      fail(span, "`&` of a field of a union is not lowered yet");
+    }
+    Place const place = lowerPlace(target);
+    std::optional<LocalId> base;
+    if (place.base != INVALID_ID) {
+      base = held(place.base, "base");
+    }
+    auto at = [this, place, base, span] {
+      Place again = place;
+      if (base) {
+        again.base = readLocal(*base, span);
+      }
+      return again;
+    };
+    ctx().inoutStores.back().push_back([this, at, span](ExprId value) {
+      Place const target = at();
+      emit(span, AssignStmt{.target = target, .value = convert(value, target.type, span)});
+    });
+    return readPlace(at(), target->getSpan());
+  }
+
+  /// The type of a call's value: what the typechecker recorded, `void` for none.
+  auto resultTypeOf(const Expression* call) -> Type* {
+    Type* const recorded = call->getCheckedType();
+    return recorded == nullptr || recorded->is(BaseType::TY_VOID) ? voidType() : checkedType(call);
+  }
+
+  /// Whether \p call passes `&place` to some parameter (an `inout` one, or a raw pointer).
+  static auto passesAddress(const FuncCall* call) -> bool {
+    return llvm::any_of(call->getArguments(), [](const Expression* argument) {
+      auto* address = llvm::dyn_cast<lesma::UnaryOp>(argument);
+      return address != nullptr && address->isCallArgument();
+    });
+  }
+
+  /// The call \p lowerCall lowers, when it may pass `&place` to `inout` parameters: after it,
+  /// each place gets back what the function left in its parameter (the call's tuple result, see
+  /// loweredSignature), and the call's value, of type \p resultType, is the function's own
+  /// result.
+  template <typename LowerCall>
+  auto callStoringInouts(LowerCall&& lowerCall, Type* resultType, llvm::SMRange span) -> ExprId {
+    // Declared outside the block, whose own locals are gone when its value is read.
+    std::optional<LocalId> out;
+    if (!isVoid(resultType)) {
+      out = newLocal(resultType, span, "result");
+    }
+    BlockId const block = inNewBlock([&] {
+      ctx().inoutStores.emplace_back();
+      ExprId const called = lowerCall();
+      std::vector<std::function<void(ExprId)>> stores = std::move(ctx().inoutStores.back());
+      ctx().inoutStores.pop_back();
+      if (stores.empty()) {
+        // Every `&place` went to a raw pointer.
+        if (out) {
+          initLocal(*out, convert(called, resultType, span), span);
+        } else {
+          emit(span, ExprStmt{.value = called});
+        }
+        return;
+      }
+      Type* const tuple = typeOfExpr(called);
+      if (!tuple->is(BaseType::TY_TUPLE) || tuple->getFields().size() < stores.size()) {
+        fail(span, "a call with `inout` arguments returned {}", tuple->toString());
+      }
+      LocalId const results = newLocal(tuple, span, "inout");
+      initLocal(results, called, span);
+      std::uint32_t const first =
+          static_cast<std::uint32_t>(tuple->getFields().size() - stores.size());
+      for (std::uint32_t i = 0; i < stores.size(); ++i) {
+        stores[i](makeExpr(tuple->getFields()[first + i]->type, span,
+                           TupleGet{.tuple = readLocal(results, span), .index = first + i}));
+      }
+      if (out && first == 1U) {
+        initLocal(*out,
+                  convert(makeExpr(tuple->getFields()[0]->type, span,
+                                   TupleGet{.tuple = readLocal(results, span), .index = 0}),
+                          resultType, span),
+                  span);
+      }
+    });
+    return makeExpr(out ? resultType : voidType(), span,
+                    BlockExpr{.block = block,
+                              .tail = out ? makeExpr(resultType, span, TakeLocal{*out})
+                                          : INVALID_ID});
   }
 
   /// Whether \p expr is read as a union (not narrowed to one of its members).
@@ -2265,16 +2459,24 @@ private:
                                  lowerExpr(subscript->getIndex()));
       break;
     }
-    case ASTKind::DotOp:
-      value = lowerDot(llvm::cast<DotOp>(expr));
-      if (auto* call = llvm::dyn_cast<FuncCall>(llvm::cast<DotOp>(expr)->getRight())) {
-        value = checkAfterCall(call, value);
-      }
+    case ASTKind::DotOp: {
+      auto* call = llvm::dyn_cast<FuncCall>(llvm::cast<DotOp>(expr)->getRight());
+      auto lowerIt = [&] {
+        ExprId const called = lowerDot(llvm::cast<DotOp>(expr));
+        return call != nullptr ? checkAfterCall(call, called) : called;
+      };
+      value = call != nullptr && passesAddress(call)
+                  ? callStoringInouts(lowerIt, resultTypeOf(expr), expr->getSpan())
+                  : lowerIt();
       break;
-    case ASTKind::FuncCall:
-      value =
-          checkAfterCall(llvm::cast<FuncCall>(expr), lowerCall(llvm::cast<FuncCall>(expr), expr));
+    }
+    case ASTKind::FuncCall: {
+      auto* call = llvm::cast<FuncCall>(expr);
+      auto lowerIt = [&] { return checkAfterCall(call, lowerCall(call, expr)); };
+      value = passesAddress(call) ? callStoringInouts(lowerIt, resultTypeOf(expr), expr->getSpan())
+                                  : lowerIt();
       break;
+    }
     case ASTKind::CallExpr: {
       auto* call = llvm::cast<CallExpr>(expr);
       value = checkAfterCall(call->getCall(), callClosure(lowerExpr(call->getCallee()),
@@ -3032,7 +3234,25 @@ private:
 
   /// The arguments of \p call, with the defaults of the parameters it leaves out.
   auto lowerArguments(const FuncCall* call, Value* callee, std::size_t firstParameter) -> Args {
-    Args args = lowerWrittenArguments(call);
+    Type* const signature = callee != nullptr ? callee->getType() : nullptr;
+    if (signature == nullptr || !signature->is(BaseType::TY_FUNCTION) ||
+        llvm::none_of(signature->getFields(), [](Field* field) {
+          return field->type != nullptr && field->type->is(BaseType::TY_INOUT);
+        })) {
+      Args args = lowerWrittenArguments(call);
+      appendDefaults(args, callee, firstParameter, call->getSpan());
+      return args;
+    }
+    Args args;
+    std::vector<Expression*> const written = call->getArguments();
+    for (std::size_t i = 0; i < written.size(); ++i) {
+      Field* const parameter = firstParameter + i < signature->getFieldCount()
+                                   ? signature->getField(firstParameter + i)
+                                   : nullptr;
+      bool const inout = parameter != nullptr && parameter->type != nullptr &&
+                         parameter->type->is(BaseType::TY_INOUT);
+      args.push_back(inout ? lowerInoutArgument(written[i]) : lowerExpr(written[i]));
+    }
     appendDefaults(args, callee, firstParameter, call->getSpan());
     return args;
   }
