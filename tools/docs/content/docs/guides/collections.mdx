@@ -366,6 +366,7 @@ print(grid)
 | `removeAt(i)` | Remove and return the element at `i`, or `null` |
 | `remove(v)` | Remove the first element equal to `v`; whether one was found |
 | `clear()` | Remove every element |
+| `reserve(n)` | Make room for `n` elements in all, before adding many |
 | `contains(v)`, `indexOf(v)`, `count(v)` | Search by `==`; `indexOf` returns `int?` |
 | `xs == ys`, `xs != ys` | Same length and equal elements in order |
 | `find(pred)`, `some(pred)`, `every(pred)` | Search with a function |
@@ -389,6 +390,7 @@ print(grid)
 | `has(k)` | Whether `k` is a key |
 | `remove(k)` | Remove the entry and return its value, or `null` |
 | `clear()` | Remove every entry |
+| `reserve(n)` | Make room for `n` entries in all, before adding many |
 | `keys()`, `values()` | Lists of the keys or values, in insertion order |
 | `items()` | `list<(K, V)>` of the entries, in insertion order |
 | `d == e`, `d != e` | Same keys with equal values, in any order |

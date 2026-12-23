@@ -170,14 +170,12 @@ export class Json impl Display {
 
   /** The elements of an array; empty for any other value. */
   func asList() -> list<Json> {
-    var out: list<Json> = []
     let v = self.value
     if v is list<JsonValue> {
-      for item in v {
-        out.push(Json(item))
-      }
+      return v.map(func(item: JsonValue) => Json(item))
     }
-    return out
+    let none: list<Json> = []
+    return none
   }
 
   /** The members of an object; empty for any other value. */
@@ -185,13 +183,9 @@ export class Json impl Display {
     var out: dict<str, Json> = {}
     let v = self.value
     if v is dict<str, JsonValue> {
-      let keys = v.keys()
-      let values = v.values()
-      var i = 0
-      while i < keys.len() {
-        out[keys[i]] = Json(values[i])
-        i += 1
-      }
+      // The same keys, so they need no looking up on the way in.
+      out.keyBuf = v.keys().storage
+      out.valBuf = v.values().map(func(item: JsonValue) => Json(item)).storage
     }
     return out
   }

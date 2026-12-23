@@ -397,11 +397,18 @@ private:
     // A module's own function comes with the module's object; an instantiation is made here,
     // unless one of those objects has it.
     bool const prebuilt = instantiation ? isShippedInstantiation(name) : isPrebuilt(mod.path);
-    if (auto fid = declareFunction(name, decl->getName(), signature, mod.path, decl->getSpan(),
-                                   prebuilt        ? Linkage::External
-                                   : instantiation ? instantiatedLinkage()
-                                                   : declaredLinkage());
-        fid && !prebuilt) {
+    std::optional<FuncId> const fid =
+        declareFunction(name, decl->getName(), signature, mod.path, decl->getSpan(),
+                        prebuilt        ? Linkage::External
+                        : instantiation ? instantiatedLinkage()
+                                        : declaredLinkage());
+    if (fid) {
+      // A function that throws returns a zero result along with its error.
+      Function& fn = program.functions[*fid];
+      fn.returnsNonNull =
+          isObjectAsWritten(decl->getReturnType(), fn.returnType) && !decl->canThrow();
+    }
+    if (fid && !prebuilt) {
       Function& fn = program.functions[*fid];
       fn.ownerNominal = ownerNominal;
       fn.isMethod = ownerNominal != nullptr && !decl->getIsStatic();
@@ -538,6 +545,9 @@ private:
   }
 
   auto initLocal(LocalId id, ExprId value, llvm::SMRange span) -> void {
+    if (std::holds_alternative<AllocClass>(fn().exprs[value].payload)) {
+      fn().locals[id].isNonNull = true;
+    }
     emit(span, AssignStmt{.target = localPlace(id, fn().locals[id].type),
                           .value = value,
                           .isInit = true});
@@ -627,9 +637,6 @@ private:
         context.locals[paramSymbol] = index;
         ++index;
       }
-      // A function that throws returns a zero result along with its error.
-      f.returnsNonNull =
-          isObjectAsWritten(decl->getReturnType(), f.returnType) && !decl->canThrow();
     }
     context.failableConstructor = decl->isFailable();
     contexts.push_back(std::move(context));
@@ -641,6 +648,27 @@ private:
       emit(decl->getSpan(), ReturnStmt{makeExpr(boolType(), decl->getSpan(), ConstBool{true})});
     }
     contexts.pop_back();
+  }
+
+  /// Whether \p value is certainly an object: a new one, a string literal, or read from what is
+  /// declared as one. Other values of a class's reference type may be a `*C` that is null.
+  auto isCertainlyObject(ExprId value) -> bool {
+    const ExprPayload& payload = fn().exprs[value].payload;
+    if (const auto* local = std::get_if<LocalRef>(&payload)) {
+      return fn().locals[local->id].isNonNull;
+    }
+    if (const auto* taken = std::get_if<TakeLocal>(&payload)) {
+      return fn().locals[taken->id].isNonNull;
+    }
+    if (const auto* block = std::get_if<BlockExpr>(&payload)) {
+      return block->tail != INVALID_ID && isCertainlyObject(block->tail);
+    }
+    if (const auto* call = std::get_if<CallDirect>(&payload)) {
+      auto const callee = program.functionByName.find(call->callee);
+      return callee != program.functionByName.end() &&
+             program.functions[callee->second].returnsNonNull;
+    }
+    return std::holds_alternative<ConstStr>(payload) || std::holds_alternative<AllocClass>(payload);
   }
 
   /// Whether a parameter or result written as \p written, of type \p type here, is an object:
@@ -1624,9 +1652,12 @@ private:
     }
     Place const target = declareVariable(node->getResolvedSymbol(), node->getSpan());
     if (value != INVALID_ID) {
-      emit(node->getSpan(), AssignStmt{.target = target,
-                                       .value = convert(value, target.type, node->getSpan()),
-                                       .isInit = true});
+      ExprId const converted = convert(value, target.type, node->getSpan());
+      if (target.kind == PlaceKind::Local && isClassReference(target.type)) {
+        Local& local = fn().locals[target.local];
+        local.isNonNull = !local.isMutable && isCertainlyObject(converted);
+      }
+      emit(node->getSpan(), AssignStmt{.target = target, .value = converted, .isInit = true});
     }
   }
 
@@ -3980,6 +4011,7 @@ private:
     Type* type = nullptr;
     bool isMutable = false;
     bool isBoxed = false;
+    bool isNonNull = false;
   };
 
   /// A generic lambda where it is written: the environment made there is what every
@@ -4023,7 +4055,8 @@ private:
         described.push_back(Capture{.name = captured.name,
                                     .type = captured.type,
                                     .isMutable = captured.isMutable,
-                                    .isBoxed = captured.isBoxed});
+                                    .isBoxed = captured.isBoxed,
+                                    .isNonNull = captured.isNonNull});
         continue;
       }
       if (outer->getCaptureOrigin()->isLambdaSelfReference()) {
@@ -4121,6 +4154,7 @@ private:
           .isBoxed = captured.isBoxed,
           .isClosurePair = captured.type != nullptr && captured.type->is(BaseType::TY_FUNCTION),
           .isCaptureEnvSlot = true,
+          .isNonNull = captured.isNonNull,
           .captureIndex = slot,
       });
       context.locals[outers[slot]] = inside;

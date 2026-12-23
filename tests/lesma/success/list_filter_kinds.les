@@ -1,0 +1,57 @@
+// `filter` on values with and without references, and when its function throws half-way.
+
+class Bad impl Error {
+  func message() -> str {
+    return "bad"
+  }
+}
+
+class Item {
+  let id: int
+
+  func deinit() {
+    released += 1
+  }
+}
+
+var released = 0
+
+func below(limit: int) -> func(int) throws Bad -> bool {
+  return func(n: int) -> bool {
+    if n == limit {
+      throw Bad()
+    }
+    return n % 2 == 0
+  }
+}
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print("failed: ${what}")
+    exit(1)
+  }
+}
+
+let numbers = [5, 2, 8, 3, 6, 1]
+check(numbers.filter(func(n: int) => n % 2 == 0) == [2, 8, 6], "ints")
+check(numbers.filter(func(n: int) => false).isEmpty(), "none")
+check(numbers.filter(func(n: int) => true) == numbers, "all")
+let words = ["a", "bb", "ccc", "dd"]
+check(words.filter(func(w: str) => w.len() == 2) == ["bb", "dd"], "strings")
+
+let kept = try? numbers.filter(below(3))
+check(kept is null, "throws half-way")
+let all = try? numbers.filter(below(100))
+check(all == [2, 8, 6], "does not throw")
+
+func items() {
+  var made: list<Item> = []
+  for i in range(10) {
+    made.push(Item(i))
+  }
+  let odd = made.filter(func(item: Item) => item.id % 2 == 1)
+  made.clear()
+  check(odd.len() == 5 and released == 5, "the others are released")
+}
+items()
+check(released == 10, "every item is released once")

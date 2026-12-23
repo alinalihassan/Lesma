@@ -1,0 +1,66 @@
+// `reserve` makes room and changes nothing else: contents, order and what follows are the same.
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print("failed: ${what}")
+    exit(1)
+  }
+}
+
+var numbers: list<int> = []
+numbers.reserve(100)
+check(numbers.len() == 0, "an empty list stays empty")
+for i in range(150) {
+  numbers.push(i)
+}
+numbers.reserve(10)
+numbers.reserve(-1)
+check(numbers.len() == 150 and numbers[149] == 149, "a list past what was reserved")
+
+// Before the dict has an index, and with one already.
+for first in [0, 3, 7, 8, 9, 40] {
+  for room in [0, 1, 8, 9, 20, 1000] {
+    var words: dict<str, int> = {}
+    for i in range(first) {
+      words["k${i}"] = i
+    }
+    words.reserve(room)
+    check(words.len() == first, "reserving adds nothing")
+    for i in range(first, 300) {
+      check(not words.has("k${i}"), "not there yet")
+      words["k${i}"] = i
+    }
+    var at = 0
+    for key in words {
+      check(key == "k${at}" and words[key] == at, "in insertion order")
+      at += 1
+    }
+    check(at == 300, "every key visited")
+  }
+}
+
+// With removed entries still in the buffers.
+var ids: dict<int, str> = {}
+for i in range(100) {
+  ids[i] = "v${i}"
+}
+for i in range(0, 100, 3) {
+  ids.remove(i)
+}
+ids.reserve(5000)
+check(ids.len() == 66, "removed entries stay removed")
+for i in range(100) {
+  check(ids.has(i) == (i % 3 != 0), "the rest is found")
+}
+for i in range(1000, 5000) {
+  ids[i] = "w${i}"
+}
+check(ids.len() == 4066 and ids[1] == "v1" and ids[4999] == "w4999", "adding goes on")
+
+// Keys without a hash are looked through one by one, whatever was reserved.
+var pairs: dict<(int, int), int> = {}
+pairs.reserve(50)
+for i in range(20) {
+  pairs[(i, i + 1)] = i
+}
+check(pairs.len() == 20 and pairs[(19, 20)] == 19, "keys without a hash")

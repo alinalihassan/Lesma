@@ -242,6 +242,7 @@ class Node {
 
 func arenaAlloc(n: int) -> uint64 {
   var nodes: list<Node> = []
+  nodes.reserve(n)
   var last: uint64 = 0
   for i in range(n) {
     let u = i as uint64
@@ -257,6 +258,7 @@ func arenaAlloc(n: int) -> uint64 {
 
 func interner(keys: list<str>) -> uint64 {
   var ids: dict<str, int> = {}
+  ids.reserve(keys.len())
   var s: uint64 = 0
   for k in keys {
     let known = ids.get(k)
@@ -302,6 +304,7 @@ func mapLookup(m: dict<int, uint64>, n: int) -> uint64 {
 
 func mapStrInsert(keys: list<str>) -> uint64 {
   var m: dict<str, int> = {}
+  m.reserve(keys.len())
   for i in range(keys.len()) {
     m[keys[i]] = i
   }
@@ -391,6 +394,7 @@ func sortNumbers(n: int) -> uint64 {
   var sum: uint64 = 0
   for p in range(n / 4096) {
     var v: list<uint64> = []
+    v.reserve(4096)
     for i in range(4096) {
       v.push(mix((p << 12 | i) as uint64))
     }
@@ -643,6 +647,7 @@ func churnSlot(step: int) -> ChurnSlot {
     vlen = 129 + (h >> 2) % 128
   }
   var nums: list<uint64> = []
+  nums.reserve(vlen as int)
   for k in range(vlen as int) {
     nums.push(h ^ (k as uint64) * 0x9e3779b9)
   }

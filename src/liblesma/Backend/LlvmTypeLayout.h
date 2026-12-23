@@ -129,6 +129,9 @@ public:
    *  there when the field is an object, or the buffer of a class that is only its buffer (a
    *  list, whose every constructor makes it; other buffers may be unset). */
   auto attachNonNullFacts(llvm::LoadInst* load, Type* cls, unsigned index) -> void;
+  /** Marks \p load as a pointer that is never null and has \p bytes bytes behind it (0: nothing
+   *  is known). */
+  auto attachObjectFacts(llvm::LoadInst* load, std::uint64_t bytes) -> void;
 
 private:
   llvm::Module& mod;
