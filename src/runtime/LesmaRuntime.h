@@ -27,6 +27,12 @@ struct LesmaBufferPayload {
 // --- Multithreading notification for lock-free runtime pools ---
 auto __lesma_rt_enable_mt() noexcept -> void;
 
+// --- Small-block allocator (LesmaAlloc.h) for objects, strings and list buffers ---
+// `free` also takes malloc's blocks (and null), so a block's origin never matters to its owner.
+auto __lesma_rt_alloc(int64_t bytes) noexcept -> void*;
+void __lesma_rt_free(void* block) noexcept;
+auto __lesma_rt_realloc(void* block, int64_t bytes) noexcept -> void*;
+
 // --- Fast integer formatting ---
 auto __lesma_rt_i64_to_chars(char* buf, int64_t value) noexcept -> int64_t;
 auto __lesma_rt_u64_to_chars(char* buf, uint64_t value) noexcept -> int64_t;
@@ -60,7 +66,9 @@ auto __lesma_rt_str_concat2(const char* a, int64_t aLen, const char* b, int64_t 
                             void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> void*;
 auto __lesma_rt_str_append_in_place(void* str, const void* rhsStr) noexcept -> int32_t;
+auto __lesma_rt_str_append_bytes(void* str, const char* bytes, int64_t length) noexcept -> int32_t;
 auto __lesma_rt_str_from_i64(int64_t value, void* destroyFn) noexcept -> void*;
+auto __lesma_rt_str_from_u64(uint64_t value, void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_lit_i64(const char* lit, int64_t litLen, int64_t value,
                             void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_join(const void* const* strPtrs, int64_t count, const char* sep, int64_t sepLen,
@@ -88,8 +96,17 @@ auto __lesma_rt_find_i64(const int64_t* data, int64_t len, int64_t needle) noexc
 auto __lesma_rt_count_i64(const int64_t* data, int64_t len, int64_t needle) noexcept -> int64_t;
 auto __lesma_rt_sort_i64(int64_t* data, int64_t len) noexcept -> void;
 auto __lesma_rt_sort_f64(double* data, int64_t len) noexcept -> void;
+// Integers of 1, 2, 4 or 8 bytes.
+auto __lesma_rt_sort_int(void* data, int64_t len, int64_t bytes, uint8_t isSigned) noexcept -> void;
+// `str` references, by their bytes as `<` orders them (stable).
+auto __lesma_rt_sort_str(void* data, int64_t len) noexcept -> void;
+
+// --- Numbers from text: str.parseInt and str.parseFloat (0: not a number) ---
+auto __lesma_rt_parse_int(const char* s, int64_t len, int64_t* out) noexcept -> uint8_t;
+auto __lesma_rt_parse_float(const char* s, int64_t len, double* out) noexcept -> uint8_t;
 
 // --- Fast 64-bit word string hashing & Google Highway SIMD SwissTable kernels ---
+auto __lesma_rt_bytes_equal(const char* a, const char* b, int64_t len) noexcept -> uint8_t;
 auto __lesma_rt_hash_bytes(const char* data, int64_t len) noexcept -> int64_t;
 auto __lesma_rt_swiss_init(void* ctrlBuf, void* slotsBuf, int64_t cap) noexcept -> void;
 auto __lesma_rt_swiss_find_str(const uint8_t* ctrl, const int32_t* slots,
@@ -169,6 +186,8 @@ auto __lesma_rt_bn_from_text(uint64_t* r, const char* s, int64_t n, int64_t base
 // returns; the caller's `try` looks there. The slot holds an `Error` trait value (object,
 // witness table): a null object means no error.
 auto __lesma_rt_error_slot() noexcept -> void*;
+// The slot while the program has one thread; a program that never starts another names it itself.
+extern void* __lesma_rt_only_error_slot[2];
 // The error's way out, for the report of an error nothing handled: where it was thrown and each
 // `try` it passed (static "path:line:column" strings).
 auto __lesma_rt_error_trace_push(const char* location) noexcept -> void;
@@ -185,6 +204,7 @@ enum class LesmaRuntimeEffect : uint8_t {
   ModRefArgMem, // NoUnwind, WillReturn, argMemOnly(ModRef)
   Alloc,             // NoUnwind, WillReturn, NoAlias return
   AllocInaccessible, // NoUnwind, WillReturn, NoAlias return, inaccessibleMemOnly(ModRef)
+  Free,              // NoUnwind, WillReturn, argMemOnly(ModRef) | inaccessibleMemOnly(ModRef)
   AllocArgRead,      // NoUnwind, WillReturn, NoAlias return, argMemOnly(Ref) | inaccessibleMemOnly(ModRef)
 };
 
@@ -193,6 +213,9 @@ enum class LesmaRuntimeEffect : uint8_t {
 /// attachment (`CodegenBufferHelpers.cpp` / `CodegenVisit.cpp`).
 #define LESMA_RUNTIME_SYMBOLS(X)                                                                   \
   X(__lesma_rt_enable_mt, Plain)                                                                   \
+  X(__lesma_rt_alloc, AllocInaccessible)                                                           \
+  X(__lesma_rt_free, Free)                                                                         \
+  X(__lesma_rt_realloc, Plain)                                                                     \
   X(__lesma_rt_error_slot, Plain)                                                                  \
   X(__lesma_rt_error_trace_push, Plain)                                                            \
   X(__lesma_rt_error_trace_clear, Plain)                                                           \
@@ -211,6 +234,7 @@ enum class LesmaRuntimeEffect : uint8_t {
   X(__lesma_rt_float32_text, ModRefArgMem)                                                         \
   X(__lesma_rt_str_append_unique, Plain)                                                           \
   X(__lesma_rt_str_append_in_place, Plain)                                                         \
+  X(__lesma_rt_str_append_bytes, Plain)                                                            \
   X(__lesma_rt_str_lit_i64, AllocArgRead)                                                          \
   X(__lesma_rt_str_join, Alloc)                                                                    \
   X(__lesma_rt_str_find_byte, ReadArgMem)                                                          \
@@ -243,7 +267,13 @@ enum class LesmaRuntimeEffect : uint8_t {
   X(__lesma_rt_find_i64, ReadArgMem)                                                               \
   X(__lesma_rt_count_i64, ReadArgMem)                                                              \
   X(__lesma_rt_sort_i64, ModRefArgMem)                                                             \
+  X(__lesma_rt_sort_int, ModRefArgMem)                                                             \
+  X(__lesma_rt_sort_str, Plain)                                                                    \
+  X(__lesma_rt_parse_int, ModRefArgMem)                                                            \
+  X(__lesma_rt_parse_float, ModRefArgMem)                                                          \
+  X(__lesma_rt_str_from_u64, AllocInaccessible)                                                    \
   X(__lesma_rt_sort_f64, ModRefArgMem)                                                             \
+  X(__lesma_rt_bytes_equal, ReadArgMem)                                                            \
   X(__lesma_rt_hash_bytes, ReadArgMem)                                                             \
   X(__lesma_rt_swiss_init, Plain)                                                                  \
   X(__lesma_rt_swiss_find_str, ReadOnly)                                                           \

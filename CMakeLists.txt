@@ -359,9 +359,13 @@ add_custom_command(
 if (NOT EMSCRIPTEN)
   # Highway-accelerated Lesma runtime library (pure C-ABI, no C++ exceptions/RTTI, linked into both
   # the JIT compiler process and AOT-compiled executables via lesma-runtime/liblesma_rt.a).
-  add_library(lesma_rt STATIC src/runtime/LesmaRuntime.cpp src/runtime/LesmaRegex.cpp src/runtime/LesmaBigInt.cpp)
+  add_library(lesma_rt STATIC src/runtime/LesmaRuntime.cpp src/runtime/LesmaRegex.cpp src/runtime/LesmaBigInt.cpp src/runtime/LesmaAlloc.cpp)
   target_link_libraries(lesma_rt PRIVATE hwy::hwy fmt::fmt-header-only FastFloat::fast_float)
   target_compile_options(lesma_rt PRIVATE -O3 -fno-exceptions -fno-rtti -fno-stack-protector -fno-sanitize=all)
+  if (LESMA_SANITIZE_ADDRESS)
+    # Every block is malloc's own, which AddressSanitizer watches.
+    target_compile_definitions(lesma_rt PRIVATE LESMA_RT_PLAIN_MALLOC)
+  endif ()
   set_target_properties(lesma_rt PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lesma-runtime")
   # Programs link the runtime and the C library, nothing else: a C++ runtime symbol in it (a
   # static's guard, an exception, operator new) would only fail when a compiled program starts.

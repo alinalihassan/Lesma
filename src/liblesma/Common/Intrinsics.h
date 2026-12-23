@@ -59,6 +59,7 @@ enum class IntrinsicId : std::uint8_t {
   StrRtToLower,
   StrRtToUpper,
   StrAppendInPlace,
+  StrAppendBytes, // the same for a literal: (string, bytes, length); not on WebAssembly
   FloatText,
   RegexRtReplace,
 

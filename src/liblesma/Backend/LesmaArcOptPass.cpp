@@ -44,7 +44,7 @@ auto getConstMallocSize(const llvm::Value* v) -> std::optional<uint64_t> {
     return std::nullopt;
   }
   const llvm::Function* callee = cb->getCalledFunction();
-  if (callee == nullptr || callee->getName() != "malloc" || cb->arg_size() != 1U) {
+  if (callee == nullptr || (callee->getName() != "malloc" && callee->getName() != "__lesma_rt_alloc") || cb->arg_size() != 1U) {
     return std::nullopt;
   }
   const auto* sizeConst = llvm::dyn_cast<llvm::ConstantInt>(cb->getArgOperand(0));
@@ -60,7 +60,8 @@ auto isFreeCall(const llvm::CallBase* cb) -> bool {
     return false;
   }
   const llvm::Function* callee = cb->getCalledFunction();
-  return callee != nullptr && callee->getName() == "free" && cb->arg_size() == 1U;
+  return callee != nullptr && cb->arg_size() == 1U &&
+         (callee->getName() == "free" || callee->getName() == "__lesma_rt_free");
 }
 
 /// Find the unique constant destructor function stored at offset +8 of a `malloc` raw pointer.
@@ -645,8 +646,8 @@ auto isPureAllocOrReadOnlyCall(const llvm::CallBase* cb) -> bool {
     return false;
   }
   llvm::StringRef const name = callee->getName();
-  return name == "malloc" || name == "calloc" || name == "__lesma_rt_str_new" ||
-         name == "__lesma_rt_str_from_i64" || name == "__lesma_rt_str_lit_i64" ||
+  return name == "malloc" || name == "calloc" || name == "__lesma_rt_alloc" || name == "__lesma_rt_str_new" ||
+         name == "__lesma_rt_str_from_i64" || name == "__lesma_rt_str_from_u64" || name == "__lesma_rt_str_lit_i64" ||
          name == "__lesma_rt_str_concat2" || name == "__lesma_rt_str_tolower" ||
          name == "__lesma_rt_str_toupper" || name == "__lesma_rt_str_join" ||
          name == "__lesma_str_literal";

@@ -11,6 +11,160 @@ namespace lesma::ir {
 
 namespace {
 
+/// Puts the body of an accessor (`list[i]`, `list.len()`: one `return` of a field, an element or
+/// a length read through its parameters) in place of each call of it. ARC lowering then sees what
+/// the value is read from, and borrows it as it borrows a field's; a call's result it must take
+/// as a reference of its own, counted up and down again.
+class AccessorInliner {
+public:
+  explicit AccessorInliner(Program& program) : program(program) {}
+
+  auto run() -> void {
+    for (Function& fn : program.functions) {
+      for (ExprId id = 0; id < fn.exprs.size(); ++id) {
+        inlineCall(fn, id);
+      }
+    }
+  }
+
+private:
+  Program& program;
+
+  /// What an accessor returns, or \c INVALID_ID when \p fn is not one.
+  static auto accessorResult(const Function& fn) -> ExprId {
+    if (!fn.hasBody() || fn.isCoroutine || fn.takesClosureEnv || fn.isVarArgs) {
+      return INVALID_ID;
+    }
+    const Block& body = fn.blocks[fn.entryBlock];
+    if (body.stmts.size() != 1U) {
+      return INVALID_ID;
+    }
+    const auto* result = std::get_if<ReturnStmt>(&fn.stmts[body.stmts.front()].payload);
+    if (result == nullptr || result->value == INVALID_ID) {
+      return INVALID_ID;
+    }
+    std::vector<unsigned> uses(fn.locals.size(), 0U);
+    if (!readsThroughParameters(fn, result->value, uses)) {
+      return INVALID_ID;
+    }
+    // An argument is evaluated once: a parameter read twice, or never, would change that.
+    for (LocalId param = 0; param < fn.paramCount; ++param) {
+      if (uses[param] != 1U) {
+        return INVALID_ID;
+      }
+    }
+    return result->value;
+  }
+
+  static auto readsThroughParameters(const Function& fn, ExprId id, std::vector<unsigned>& uses)
+      -> bool {
+    const Expr& expr = fn.exprs[id];
+    if (const auto* local = std::get_if<LocalRef>(&expr.payload)) {
+      const Local& read = fn.locals[local->id];
+      ++uses[local->id];
+      return read.isParam && !read.isBoxed;
+    }
+    if (const auto* call = std::get_if<CallIntrinsic>(&expr.payload)) {
+      if (call->id != IntrinsicId::BufferGet && call->id != IntrinsicId::BufferGetUnchecked &&
+          call->id != IntrinsicId::BufferLen) {
+        return false;
+      }
+    } else if (!std::holds_alternative<FieldGet>(expr.payload)) {
+      return false;
+    }
+    bool ok = true;
+    forEachChildExpr(expr, [&](ExprId child) {
+      ok = ok && readsThroughParameters(fn, child, uses);
+    });
+    return ok;
+  }
+
+  /// Whether evaluating \p id changes nothing, so that it may run after a field was read.
+  static auto isInert(const Function& fn, ExprId id) -> bool {
+    const Expr& expr = fn.exprs[id];
+    if (const auto* call = std::get_if<CallIntrinsic>(&expr.payload)) {
+      if (call->id != IntrinsicId::BufferGet && call->id != IntrinsicId::BufferGetUnchecked &&
+          call->id != IntrinsicId::BufferLen) {
+        return false;
+      }
+    } else if (!(std::holds_alternative<LocalRef>(expr.payload) ||
+                 std::holds_alternative<GlobalRef>(expr.payload) ||
+                 std::holds_alternative<ConstInt>(expr.payload) ||
+                 std::holds_alternative<ConstBool>(expr.payload) ||
+                 std::holds_alternative<FieldGet>(expr.payload) ||
+                 std::holds_alternative<BinOp>(expr.payload) ||
+                 std::holds_alternative<UnaryOp>(expr.payload) ||
+                 std::holds_alternative<Cast>(expr.payload))) {
+      return false;
+    }
+    bool ok = true;
+    forEachChildExpr(expr, [&](ExprId child) { ok = ok && isInert(fn, child); });
+    return ok;
+  }
+
+  auto inlineCall(Function& fn, ExprId id) -> void {
+    const auto* call = std::get_if<CallDirect>(&fn.exprs[id].payload);
+    if (call == nullptr || call->environment != INVALID_ID) {
+      return;
+    }
+    auto const found = program.functionByName.find(call->callee);
+    if (found == program.functionByName.end()) {
+      return;
+    }
+    const Function& accessor = program.functions[found->second];
+    if (&accessor == &fn || call->args.size() != accessor.paramCount) {
+      return;
+    }
+    ExprId const result = accessorResult(accessor);
+    if (result == INVALID_ID || fn.exprs[id].type == nullptr ||
+        !fn.exprs[id].type->isEqual(accessor.exprs[result].type)) {
+      return;
+    }
+    for (std::size_t i = 0; i < call->args.size(); ++i) {
+      if (!fn.exprs[call->args[i]].type->isEqual(accessor.locals[i].type)) {
+        return;
+      }
+      // The receiver is evaluated first either way.
+      if (i > 0U && !inlineArgument(fn, call->args[i])) {
+        return;
+      }
+      call = std::get_if<CallDirect>(&fn.exprs[id].payload);
+    }
+    CallDirect const inlined = *call;
+    llvm::SMRange const span = fn.exprs[id].span;
+    fn.exprs[id].payload =
+        fn.exprs[copyExpr(accessor, result, inlined, fn, span)].payload;
+  }
+
+  /// Inlines the accessors \p id calls (`xs[ys.len() - 1]`); then whether it is inert.
+  auto inlineArgument(Function& fn, ExprId id) -> bool {
+    std::vector<ExprId> children;
+    forEachChildExpr(fn.exprs[id], [&](ExprId child) { children.push_back(child); });
+    for (ExprId child : children) {
+      inlineArgument(fn, child);
+    }
+    inlineCall(fn, id);
+    return isInert(fn, id);
+  }
+
+  static auto copyExpr(const Function& from, ExprId id, const CallDirect& call, Function& to,
+                       llvm::SMRange span) -> ExprId {
+    if (const auto* param = std::get_if<LocalRef>(&from.exprs[id].payload)) {
+      return call.args[param->id];
+    }
+    Expr copy = from.exprs[id];
+    copy.span = span;
+    if (auto* field = std::get_if<FieldGet>(&copy.payload)) {
+      field->object = copyExpr(from, field->object, call, to, span);
+    } else if (auto* intrinsic = std::get_if<CallIntrinsic>(&copy.payload)) {
+      for (ExprId& arg : intrinsic->args) {
+        arg = copyExpr(from, arg, call, to, span);
+      }
+    }
+    return to.addExpr(std::move(copy));
+  }
+};
+
 /// Finds a program's quiet functions: those that fail no rule themselves, and call only quiet
 /// functions. Every function starts quiet; one that breaks a rule takes its callers with it.
 class QuietFunctionFinder {
@@ -362,6 +516,7 @@ auto isQuietExpression(const Program& program, const Function& fn, ExprId id) ->
 
 auto findQuietFunctions(Program& program, const ShippedFacts& shipped) -> void {
   QuietFunctionFinder::devirtualize(program);
+  AccessorInliner(program).run();
   QuietFunctionFinder(program, shipped).run();
 }
 

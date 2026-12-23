@@ -363,6 +363,12 @@ func writeText(path: str, text: str) throws JsonError {
 }
 
 func writeJson(value: JsonValue, indent: int) -> str {
+  if value is int {
+    return "${value}"
+  }
+  if value is null {
+    return "null"
+  }
   let writer = JsonWriter(indent)
   writer.writeValue(value, 0)
   return writer.finish()
@@ -1127,6 +1133,9 @@ class JsonWriter {
 
   // The text written.
   func finish() -> str {
+    if __str_rt_is_native() {
+      return __str_rt_new(self.data, self.length)
+    }
     return str(self.data, self.length)
   }
 

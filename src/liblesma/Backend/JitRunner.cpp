@@ -154,6 +154,9 @@ auto createJit(const llvm::DataLayout& dataLayout, const llvm::Triple& triple)
 #define LESMA_REGISTER_JIT_RT(name, effect) registerSym(#name, &(name));
   LESMA_RUNTIME_SYMBOLS(LESMA_REGISTER_JIT_RT)
 #undef LESMA_REGISTER_JIT_RT
+  runtimeSymbols[session.intern(jit->mangle("__lesma_rt_only_error_slot"))] = {
+      llvm::orc::ExecutorAddr::fromPtr(&__lesma_rt_only_error_slot[0]),
+      llvm::JITSymbolFlags::Exported};
 #endif
   if (llvm::Error err = mainJd.define(llvm::orc::absoluteSymbols(std::move(runtimeSymbols)))) {
     throw CodegenError({}, "Couldn't define the JIT's runtime symbols:\n" +

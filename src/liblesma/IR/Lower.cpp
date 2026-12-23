@@ -1915,15 +1915,32 @@ private:
                       llvm::SMRange targetSpan) -> void {
     llvm::SMRange const span = node->getSpan();
     Type* const strType = at().type;
-    LocalId const value = newLocal(strType, span, "appended");
-    initLocal(value, convert(appended, strType, span), span);
-    ExprId const inPlace =
-        makeExpr(boolType(), span,
-                 CallIntrinsic{.id = IntrinsicId::StrAppendInPlace,
-                               .args = {readPlace(at(), targetSpan), readLocal(value, span)}});
+    std::function<ExprId()> readValue;
+    ExprId inPlace = 0;
+    const auto* literal = std::get_if<ConstStr>(&fn().exprs[appended].payload);
+    if (literal != nullptr && !backend::targetTriple().isWasm()) {
+      // A literal's bytes are appended as they are: it only becomes a `str` when `s` is copied.
+      std::string const bytes = literal->value;
+      Type* const literalType = typeOfExpr(appended);
+      inPlace = makeExpr(
+          boolType(), span,
+          CallIntrinsic{.id = IntrinsicId::StrAppendBytes,
+                        .args = {readPlace(at(), targetSpan),
+                                 makeExpr(types.primitive(BaseType::TY_STRING), span, ConstCstr{bytes}),
+                                 makeExpr(intType(), span, ConstInt{bytes.size()})}});
+      readValue = [=, this] { return makeExpr(literalType, span, ConstStr{bytes}); };
+    } else {
+      LocalId const value = newLocal(strType, span, "appended");
+      initLocal(value, convert(appended, strType, span), span);
+      inPlace = makeExpr(boolType(), span,
+                         CallIntrinsic{.id = IntrinsicId::StrAppendInPlace,
+                                       .args = {readPlace(at(), targetSpan),
+                                                readLocal(value, span)}});
+      readValue = [=, this] { return readLocal(value, span); };
+    }
     BlockId const copied = inNewBlock([&] {
       ExprId const joined =
-          combineForAssignment(node, readPlace(at(), targetSpan), readLocal(value, span));
+          combineForAssignment(node, readPlace(at(), targetSpan), readValue());
       emit(span, AssignStmt{.target = at(), .value = convert(joined, strType, span)});
     });
     emit(span, IfStmt{.cond = makeExpr(boolType(), span,

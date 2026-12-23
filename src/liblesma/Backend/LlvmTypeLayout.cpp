@@ -415,6 +415,19 @@ auto LlvmTypeLayout::applyRuntimeAttrs(llvm::Function* fn) -> void {
   }
   fn->addFnAttr(llvm::Attribute::NoUnwind);
   fn->addFnAttr(llvm::Attribute::WillReturn);
+  // What LLVM knows of malloc and free: an object nobody looks at is not allocated at all.
+  if (name == "__lesma_rt_alloc") {
+    fn->addFnAttr(llvm::Attribute::get(
+        mod.getContext(), llvm::Attribute::AllocKind,
+        static_cast<std::uint64_t>(llvm::AllocFnKind::Alloc | llvm::AllocFnKind::Uninitialized)));
+    fn->addFnAttr(llvm::Attribute::getWithAllocSizeArgs(mod.getContext(), 0U, std::nullopt));
+    fn->addFnAttr("alloc-family", "__lesma_rt");
+  } else if (name == "__lesma_rt_free") {
+    fn->addFnAttr(llvm::Attribute::get(mod.getContext(), llvm::Attribute::AllocKind,
+                                       static_cast<std::uint64_t>(llvm::AllocFnKind::Free)));
+    fn->addFnAttr("alloc-family", "__lesma_rt");
+    fn->addParamAttr(0U, llvm::Attribute::AllocatedPointer);
+  }
   switch (it->second) {
   case LesmaRuntimeEffect::Plain:
     break;
@@ -434,6 +447,9 @@ auto LlvmTypeLayout::applyRuntimeAttrs(llvm::Function* fn) -> void {
   case LesmaRuntimeEffect::AllocInaccessible:
     fn->addRetAttr(llvm::Attribute::NoAlias);
     fn->setMemoryEffects(llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::ModRef));
+    break;
+  case LesmaRuntimeEffect::Free:
+    fn->setMemoryEffects(llvm::MemoryEffects::inaccessibleOrArgMemOnly(llvm::ModRefInfo::ModRef));
     break;
   case LesmaRuntimeEffect::AllocArgRead:
     fn->addRetAttr(llvm::Attribute::NoAlias);
@@ -548,8 +564,25 @@ auto LlvmTypeLayout::emitArcFreePayload(llvm::Value* payloadPtr) -> void {
   auto* headerSize = builder.getInt64(typeAllocSize(getArcHeaderType()));
   auto* raw = builder.CreateInBoundsGEP(builder.getInt8Ty(), payloadPtr,
                                         builder.CreateNeg(headerSize), "arc.raw");
-  auto freeFn = runtimeFunc(codegen::runtime::FREE, builder.getVoidTy(), {builder.getPtrTy()});
-  builder.CreateCall(freeFn, {raw});
+  emitHeapFree(raw);
+}
+
+auto LlvmTypeLayout::emitHeapAlloc(llvm::Value* bytes, const llvm::Twine& name) -> llvm::Value* {
+  llvm::StringRef const fn = targetIsWasm() ? codegen::runtime::MALLOC : "__lesma_rt_alloc";
+  return builder.CreateCall(runtimeFunc(fn, builder.getPtrTy(), {builder.getInt64Ty()}), {bytes},
+                            name);
+}
+
+auto LlvmTypeLayout::emitHeapRealloc(llvm::Value* block, llvm::Value* bytes) -> llvm::Value* {
+  llvm::StringRef const fn = targetIsWasm() ? codegen::runtime::REALLOC : "__lesma_rt_realloc";
+  return builder.CreateCall(
+      runtimeFunc(fn, builder.getPtrTy(), {builder.getPtrTy(), builder.getInt64Ty()}),
+      {block, bytes});
+}
+
+auto LlvmTypeLayout::emitHeapFree(llvm::Value* block) -> void {
+  llvm::StringRef const fn = targetIsWasm() ? codegen::runtime::FREE : "__lesma_rt_free";
+  builder.CreateCall(runtimeFunc(fn, builder.getVoidTy(), {builder.getPtrTy()}), {block});
 }
 
 auto LlvmTypeLayout::emitArcAlloc(llvm::Value* payloadBytes, llvm::Function* destroyFn,
@@ -557,8 +590,7 @@ auto LlvmTypeLayout::emitArcAlloc(llvm::Value* payloadBytes, llvm::Function* des
   auto* headerTy = getArcHeaderType();
   auto* headerSize = builder.getInt64(typeAllocSize(headerTy));
   auto* total = builder.CreateAdd(payloadBytes, headerSize, name + ".bytes");
-  auto mallocFn = runtimeFunc(codegen::runtime::MALLOC, builder.getPtrTy(), {builder.getInt64Ty()});
-  auto* raw = builder.CreateCall(mallocFn, {total}, name + ".raw");
+  auto* raw = emitHeapAlloc(total, name + ".raw");
   auto* rcInit = builder.CreateStore(builder.getInt64(1), builder.CreateStructGEP(headerTy, raw, 0U));
   rcInit->setMetadata(llvm::LLVMContext::MD_tbaa, tbaaArcHeader);
   builder.CreateStore(destroyFn, builder.CreateStructGEP(headerTy, raw, 1U));
@@ -889,8 +921,7 @@ auto LlvmTypeLayout::getOrCreateDestroyFn(Type* type, bool neverBuilt) -> llvm::
       auto* doneBlock = llvm::BasicBlock::Create(mod.getContext(), "str.done", fn);
       builder.CreateCondBr(builder.CreateICmpNE(storage, inlineBytes), freeBlock, doneBlock);
       builder.SetInsertPoint(freeBlock);
-      builder.CreateCall(runtimeFunc(codegen::runtime::FREE, builder.getVoidTy(), {builder.getPtrTy()}),
-                         {storage});
+      emitHeapFree(storage);
       builder.CreateBr(doneBlock);
       builder.SetInsertPoint(doneBlock);
     }
@@ -926,8 +957,7 @@ auto LlvmTypeLayout::getOrCreateDestroyFn(Type* type, bool neverBuilt) -> llvm::
       builder.CreateBr(condBlk);
       builder.SetInsertPoint(doneBlk);
     }
-    auto freeFn = runtimeFunc(codegen::runtime::FREE, builder.getVoidTy(), {builder.getPtrTy()});
-    builder.CreateCall(freeFn, {dataPtr});
+    emitHeapFree(dataPtr);
   }
 
   emitArcFreePayload(payload);

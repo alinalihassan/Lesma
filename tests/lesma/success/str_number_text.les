@@ -1,0 +1,94 @@
+// Integer text and its parsing at every length, the ways parsing says no, and in-place appends.
+func check(ok: bool, what: str) {
+  if not ok {
+    print("failed: ${what}")
+    exit(1)
+  }
+}
+
+var power: uint64 = 1
+var digits = 1
+while digits <= 20 {
+  for value in [power, power + 7, power * 9 + (power - 1)] {
+    if digits < 20 {
+      let text = "${value}"
+      check(text.len() == digits, "digits of ${text}")
+      var back: uint64 = 0
+      for b in text.bytes() {
+        back = back * 10 + ((b - 48) as uint64)
+      }
+      check(back == value, "text of ${text}")
+      let parsed = "  ${value}\t".parseInt()
+      if value <= 9223372036854775807 {
+        check(parsed == value as int, "parse ${text}")
+        check("-${value}".parseInt() == 0 - (value as int), "parse -${text}")
+        check("${0 - (value as int)}" == "-${value}", "text of -${text}")
+      } else {
+        check(parsed == 9223372036854775807, "clamp ${text}")
+      }
+    }
+  }
+  digits += 1
+  if digits < 20 {
+    power *= 10
+  }
+}
+let top: uint64 = 18446744073709551615
+check("${top}" == "18446744073709551615", "largest uint64")
+check("${0}" == "0" and "${0 as uint64}" == "0", "zero")
+let smallest = -9223372036854775807 - 1
+check("${smallest}" == "-9223372036854775808", "smallest int")
+check("-9223372036854775808".parseInt() == smallest, "parse smallest int")
+check("-99999999999999999999999".parseInt() == smallest, "clamp below")
+check("000000000000000000000000000012".parseInt() == 12, "leading zeros")
+check("+5".parseInt() == 5, "plus")
+for bad in [
+  "",
+  " ",
+  "-",
+  "+",
+  "1 2",
+  "12345678x",
+  "x12345678",
+  "1234567:",
+  "/2345678",
+  "1_0",
+  "0x10",
+  "1.0",
+  "--1",
+] {
+  check(bad.parseInt() is null, "int '${bad}'")
+}
+check("1\0".parseInt() is null, "0 byte")
+
+check("2.5".parseFloat() == 2.5 and " -1e3\n".parseFloat() == -1000.0, "floats")
+check("+1.5".parseFloat() == 1.5 and ".5".parseFloat() == 0.5 and "5.".parseFloat() == 5.0, "forms")
+check("0x10".parseFloat() == 16.0, "hexadecimal")
+check("inf".parseFloat() == "1e999".parseFloat(), "infinity")
+check("1e-999".parseFloat() == 0.0, "underflow")
+for bad in ["", "  ", "1e", "1.2.3", "abc", "1 2", "-", "."] {
+  check(bad.parseFloat() is null, "float '${bad}'")
+}
+
+check("  a b \n".trim() == "a b" and " \t ".trim() == "" and "x".trim() == "x", "trim")
+
+for size in range(40) {
+  let piece = "0123456789abcdefghijklmnopqrstuvwxyzABCD".slice(0, size)
+  var built = ""
+  for i in range(60) {
+    built += piece
+    built += "-"
+  }
+  check(built.len() == 60 * (size + 1), "length ${size}")
+  check(built == (piece + "-").repeat(60), "bytes ${size}")
+  check((built == built.slice(0, built.len() - 1) + "+") == false, "last byte ${size}")
+}
+var twice = "ab"
+for i in range(8) {
+  twice += twice
+}
+check(twice == "ab".repeat(256), "append to itself")
+var original = "shared"
+let other = original
+original += "!"
+check(other == "shared" and original == "shared!", "a shared string is copied")

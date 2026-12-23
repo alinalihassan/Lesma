@@ -580,6 +580,10 @@ private:
       slot->setVisibility(llvm::GlobalValue::HiddenVisibility);
       return slot;
     }
+    if (layout.isSingleThreaded()) {
+      return llvmMod->getOrInsertGlobal("__lesma_rt_only_error_slot",
+                                        llvm::ArrayType::get(builder.getPtrTy(), 2U));
+    }
     return builder.CreateCall(layout.runtimeFunc("__lesma_rt_error_slot", builder.getPtrTy(), {}));
   }
 
@@ -955,9 +959,8 @@ private:
       // Every path of the coroutine ends here: the frame is freed, and whoever called or
       // resumed it gets control back (the first caller: the task).
       builder.SetInsertPoint(cur.coroCleanup);
-      builder.CreateCall(
-          layout.runtimeFunc(codegen::runtime::FREE, builder.getVoidTy(), {builder.getPtrTy()}),
-          {builder.CreateIntrinsic(llvm::Intrinsic::coro_free, {}, {cur.coroId, cur.coroHandle})});
+      layout.emitHeapFree(
+          builder.CreateIntrinsic(llvm::Intrinsic::coro_free, {}, {cur.coroId, cur.coroHandle}));
       builder.CreateBr(cur.coroReturn);
       builder.SetInsertPoint(cur.coroReturn);
       builder.CreateIntrinsic(llvm::Intrinsic::coro_end, {},
@@ -1144,10 +1147,7 @@ private:
                                                  {builder.getInt32(0), null, null, null});
             llvm::Value* const size =
                 builder.CreateIntrinsic(llvm::Intrinsic::coro_size, {builder.getInt64Ty()}, {});
-            llvm::Value* const frame = builder.CreateCall(
-                layout.runtimeFunc(codegen::runtime::MALLOC, builder.getPtrTy(),
-                                   {builder.getInt64Ty()}),
-                {size});
+            llvm::Value* const frame = layout.emitHeapAlloc(size);
             cur.coroHandle =
                 builder.CreateIntrinsic(llvm::Intrinsic::coro_begin, {}, {cur.coroId, frame});
             cur.coroTask = emitExpr(p.task);
@@ -1515,6 +1515,12 @@ private:
                                                 builder.getInt32Ty(), {ptr, ptr}),
                              {args[0], args[1]}),
           builder.getInt32(0), "str.appended");
+    case IntrinsicId::StrAppendBytes:
+      return builder.CreateICmpNE(
+          builder.CreateCall(layout.runtimeFunc("__lesma_rt_str_append_bytes",
+                                                builder.getInt32Ty(), {ptr, ptr, i64}),
+                             {args[0], args[1], args[2]}),
+          builder.getInt32(0), "str.appended");
     case IntrinsicId::RegexRtReplace:
       return builtStr(builder.CreateCall(
           layout.runtimeFunc("__lesma_rt_regex_replace", ptr,
@@ -1593,20 +1599,26 @@ private:
           {args[0], args[1], args[2]});
       return nullptr;
     case IntrinsicId::SwissMatch: {
-      // The 16 control bytes at a position against a tag: the matches, then the empty slots.
-      llvm::Value* const tag = builder.CreateTrunc(args[2], builder.getInt8Ty());
+      // The lanes of the 16 control bytes at a position that hold a tag: the top bit of 4 bits
+      // per lane. Narrowing 16-bit lanes is one NEON instruction; a bit per lane takes several.
       auto* group = llvm::FixedVectorType::get(builder.getInt8Ty(), 16);
+      auto* halves = llvm::FixedVectorType::get(builder.getInt16Ty(), 8);
+      auto* narrow = llvm::FixedVectorType::get(builder.getInt8Ty(), 8);
       auto* bytes = builder.CreateLoad(
           group, builder.CreateInBoundsGEP(builder.getInt8Ty(), bufferData(0), args[1]));
       bytes->setAlignment(llvm::Align(1));
       layout.attachListElemTbaa(bytes);
-      auto mask = [&](llvm::Value* byte) {
-        return builder.CreateZExt(
-            builder.CreateBitCast(builder.CreateICmpEQ(bytes, builder.CreateVectorSplat(16, byte)),
-                                  builder.getInt16Ty()),
-            i64);
-      };
-      return builder.CreateOr(mask(tag), builder.CreateShl(mask(builder.getInt8(0x80)), 16));
+      llvm::Value* const equal = builder.CreateSExt(
+          builder.CreateICmpEQ(
+              bytes, builder.CreateVectorSplat(
+                         16, builder.CreateTrunc(args[2], builder.getInt8Ty()))),
+          group);
+      llvm::Value* const packed = builder.CreateTrunc(
+          builder.CreateLShr(builder.CreateBitCast(equal, halves),
+                             builder.CreateVectorSplat(8, builder.getInt16(4))),
+          narrow);
+      return builder.CreateAnd(builder.CreateBitCast(packed, i64),
+                               builder.getInt64(0x8888888888888888ULL));
     }
     case IntrinsicId::SwissSetSlot: {
       llvm::Value* const control = bufferData(0);
@@ -1655,18 +1667,25 @@ private:
     }
     case IntrinsicId::BufferSortNumeric: {
       Type* const element = argType(0)->getElementType();
-      const char* runtime = nullptr;
-      if (!targetIsWasm() && element->is(BaseType::TY_INT) && element->isSigned() &&
-          element->getIntWidth() == 64U) {
-        runtime = "__lesma_rt_sort_i64";
-      } else if (!targetIsWasm() && element->is(BaseType::TY_FLOAT)) {
-        runtime = "__lesma_rt_sort_f64";
-      }
-      if (runtime == nullptr) {
+      if (targetIsWasm()) {
         return builder.getFalse();
       }
-      builder.CreateCall(layout.runtimeFunc(runtime, builder.getVoidTy(), {ptr, i64}),
-                         {bufferData(0), bufferLength(0)});
+      if (element->is(BaseType::TY_INT)) {
+        builder.CreateCall(layout.runtimeFunc("__lesma_rt_sort_int", builder.getVoidTy(),
+                                              {ptr, i64, i64, builder.getInt8Ty()}),
+                           {bufferData(0), bufferLength(0),
+                            builder.getInt64(element->getIntWidth() / 8U),
+                            builder.getInt8(element->isSigned() ? 1U : 0U)});
+        return builder.getTrue();
+      }
+      bool const isText = hashKind(element) == HashKind::String;
+      if (!isText && !element->is(BaseType::TY_FLOAT)) {
+        return builder.getFalse();
+      }
+      builder.CreateCall(
+          layout.runtimeFunc(isText ? "__lesma_rt_sort_str" : "__lesma_rt_sort_f64",
+                             builder.getVoidTy(), {ptr, i64}),
+          {bufferData(0), bufferLength(0)});
       return builder.getTrue();
     }
     case IntrinsicId::BufferFindNumeric:
@@ -1898,10 +1917,8 @@ private:
     auto* newCap =
         builder.CreateSelect(builder.CreateICmpSGE(base, fn->getArg(1)), base, fn->getArg(1));
     // realloc(null, n) is malloc(n).
-    auto reallocFn = layout.runtimeFunc("realloc", builder.getPtrTy(),
-                                        {builder.getPtrTy(), builder.getInt64Ty()});
-    auto* data = builder.CreateCall(reallocFn, {builder.CreateLoad(builder.getPtrTy(), dataSlot),
-                                                builder.CreateMul(newCap, fn->getArg(2))});
+    auto* data = layout.emitHeapRealloc(builder.CreateLoad(builder.getPtrTy(), dataSlot),
+                                        builder.CreateMul(newCap, fn->getArg(2)));
     builder.CreateStore(data, dataSlot);
     builder.CreateStore(newCap, capSlot);
     builder.CreateRetVoid();
@@ -2057,9 +2074,7 @@ private:
           layout.emitArcReleaseValue(loadElement(elementAt(at)), elementType);
         });
       }
-      builder.CreateCall(
-          layout.runtimeFunc(codegen::runtime::FREE, builder.getVoidTy(), {builder.getPtrTy()}),
-          {load(buffer, 0U)});
+      layout.emitHeapFree(load(buffer, 0U));
       store(buffer, 0U, llvm::ConstantPointerNull::get(builder.getPtrTy()));
       store(buffer, 1U, builder.getInt64(0));
       store(buffer, 2U, builder.getInt64(0));
@@ -2071,11 +2086,9 @@ private:
       llvm::Value* const made = newBuffer();
       auto* length = load(buffer, 1U);
       auto* capacity = load(buffer, 2U);
-      auto mallocFn = layout.runtimeFunc(codegen::runtime::MALLOC, builder.getPtrTy(),
-                                         {builder.getInt64Ty()});
       auto* atLeastOne = builder.CreateSelect(
           builder.CreateICmpSGT(capacity, builder.getInt64(0)), capacity, builder.getInt64(1));
-      auto* data = builder.CreateCall(mallocFn, {builder.CreateMul(atLeastOne, elementSize)});
+      auto* data = layout.emitHeapAlloc(builder.CreateMul(atLeastOne, elementSize));
       builder.CreateMemCpy(data, llvm::MaybeAlign(), load(buffer, 0U), llvm::MaybeAlign(),
                            builder.CreateMul(length, elementSize));
       if (counted) {
@@ -2622,16 +2635,15 @@ private:
           {builder.CreateGlobalString(prefix), builder.getInt64(prefix.size()), i64Val, destroy}));
     }
     if (type->is(BaseType::TY_INT) && !type->isSigned() && type->getIntWidth() == 64U) {
-      auto* digits = layout.entryAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 32));
       if (targetIsWasm()) {
+        auto* digits = layout.entryAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 32));
         auto snprintfFn = layout.runtimeFunc("snprintf", builder.getInt32Ty(), {ptr, i64, ptr}, true);
         builder.CreateCall(snprintfFn, {digits, builder.getInt64(32),
                                         builder.CreateGlobalString("%llu"), value});
         return newStr(digits, lengthOf(digits));
       }
-      return newStr(digits, builder.CreateCall(
-                                layout.runtimeFunc("__lesma_rt_u64_to_chars", i64, {ptr, i64}),
-                                {digits, value}));
+      return built(builder.CreateCall(
+          layout.runtimeFunc("__lesma_rt_str_from_u64", ptr, {i64, ptr}), {value, destroy}));
     }
     if (type->is(BaseType::TY_INT)) {
       llvm::Value* const i64Val = builder.CreateIntCast(value, i64, type->isSigned());

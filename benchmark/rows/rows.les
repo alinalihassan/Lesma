@@ -1,0 +1,1008 @@
+// Lesma's side of Blood's "BVR" suite (github.com/anomalyco/blood, bench/bvr): the same inputs,
+// the same work and the same checksums, so the two languages can be timed against each other on
+// one machine. `benchmark/rows/run.py` runs it.
+//
+//   lesma run --release benchmark/rows/rows.les [row]
+//
+// Prints `ROW <name> <checksum> <median ns of 5>` per row and exits 1 when a checksum differs.
+import hash
+import json
+import math
+import time
+from json import Json
+
+let FNV_BASIS: uint64 = 0xcbf29ce484222325
+
+// Splitmix64's finalizer: every row's pseudo-random input.
+func mix(seed: uint64) -> uint64 {
+  var x = seed
+  x = (x ^ x >> 30) * 0xbf58476d1ce4e5b9
+  x = (x ^ x >> 27) * 0x94d049bb133111eb
+  return x ^ x >> 31
+}
+
+func fold(acc: uint64, x: uint64) -> uint64 {
+  return (acc ^ x) * 0x100000001b3
+}
+
+func absorb(acc: uint64, x: uint64) -> uint64 {
+  return mix(fold(acc, x))
+}
+
+func lcg(x: uint64) -> uint64 {
+  return x * 6364136223846793005 + 1442695040888963407
+}
+
+// ── Inputs ─────────────────────────────────────────────────────────────────
+
+func genBytes(n: int) -> str {
+  var out = ""
+  for i in range(n) {
+    out += BYTES[(mix(i as uint64) & 255) as int]
+  }
+  return out
+}
+
+func allBytes() -> list<str> {
+  var out: list<str> = []
+  for i in range(256) {
+    out.push(chr(i))
+  }
+  return out
+}
+
+let BYTES = allBytes()
+
+func genWords(n: int) -> list<uint64> {
+  var out: list<uint64> = []
+  for i in range(n) {
+    out.push(mix(i as uint64))
+  }
+  return out
+}
+
+func hofData(n: int) -> list<uint64> {
+  var out: list<uint64> = []
+  for i in range(n) {
+    out.push(mix((i as uint64) + 0x517cc1b7))
+  }
+  return out
+}
+
+func genText(n: int) -> str {
+  var out = ""
+  var x: uint64 = 12345
+  var line = 0
+  for i in range(n) {
+    x = lcg(x)
+    if line == 0 {
+      out += "\n"
+      line = 20 + ((x >> 58) as int)
+    } else {
+      out += BYTES[97 + ((x >> 60) as int)]
+      line -= 1
+    }
+  }
+  return out
+}
+
+func pow10(d: int) -> uint64 {
+  var p: uint64 = 1
+  for i in range(d) {
+    p *= 10
+  }
+  return p
+}
+
+func genDecimals(n: int) -> list<str> {
+  var out: list<str> = []
+  for i in range(n) {
+    let u = i as uint64
+    let d = 1 + ((mix(u ^ 0x9e3779b97f4a7c15) % 18) as int)
+    var lo: uint64 = 1
+    if d > 1 {
+      lo = pow10(d - 1)
+    }
+    let span = pow10(d) - lo
+    out.push("${lo + mix(u) % span}")
+  }
+  return out
+}
+
+func genKeys(n: int) -> list<str> {
+  var out: list<str> = []
+  for i in range(n) {
+    out.push("k${i}")
+  }
+  return out
+}
+
+func genJson(n: int) -> str {
+  var t = "["
+  for i in range(n) {
+    let u = i as uint64
+    if i > 0 {
+      t += ","
+    }
+    let ok = mix(u + 2) & 1 == 0
+    t += "{\"id\":${mix(u) % 1000000},\"name\":\"user${mix(u + 1) % 10000}\",\"ok\":${ok},\"v\":${mix(u + 3) % 100000000}}"
+  }
+  return t + "]"
+}
+
+func genSymbolKeys(n: int) -> list<str> {
+  var out: list<str> = []
+  for i in range(n) {
+    let h = mix((i + 777) as uint64)
+    let extra = (h % 8) as int
+    var s = "sym_${i}"
+    if extra > 0 {
+      s += "_"
+      for k in range(extra) {
+        s += BYTES[97 + ((h >> ((k * 4) as uint64) & 15) as int)]
+      }
+    }
+    out.push(s)
+  }
+  return out
+}
+
+// ── Rows ───────────────────────────────────────────────────────────────────
+
+func vecSum(data: list<uint64>) -> uint64 {
+  var s: uint64 = 0
+  for v in data {
+    s += v
+  }
+  return s
+}
+
+func bytesEq(a: str, b: str) -> uint64 {
+  if a == b {
+    return fold(1, a.len() as uint64)
+  }
+  return 0
+}
+
+func splitLines(text: str) -> uint64 {
+  let lines = text.split("\n")
+  var n = lines.len()
+  // A final newline ends the last line rather than starting an empty one.
+  if text.endsWith("\n") {
+    n -= 1
+  }
+  var acc = n as uint64
+  for i in range(n) {
+    acc = fold(acc, lines[i].len() as uint64)
+  }
+  return acc
+}
+
+func numbersToText(vals: list<uint64>) -> uint64 {
+  var acc: uint64 = 0
+  for v in vals {
+    let s = "${v}"
+    let n = s.len()
+    acc = fold(acc, n as uint64)
+    acc = fold(acc, (s.byteAt(0) + s.byteAt(n - 1)) as uint64)
+  }
+  return acc
+}
+
+func textToNumbers(strs: list<str>) -> uint64 {
+  var s: uint64 = 0
+  for t in strs {
+    s += (t.parseInt() ?? 0) as uint64
+  }
+  return s
+}
+
+func jsonFold(start: uint64, v: Json) -> uint64 {
+  if v.isObject() {
+    let members = v.asDict()
+    var acc = fold(start, (0x77 + members.len()) as uint64)
+    for key in members {
+      acc = fold(acc, (0x88 + key.len()) as uint64)
+      acc = jsonFold(acc, members[key])
+    }
+    return acc
+  }
+  if v.isArray() {
+    let items = v.asList()
+    var acc = fold(start, (0x66 + items.len()) as uint64)
+    for item in items {
+      acc = jsonFold(acc, item)
+    }
+    return acc
+  }
+  let text = v.asStr()
+  if text is not null {
+    return fold(start, (0x55 + text.len()) as uint64)
+  }
+  let flag = v.asBool()
+  if flag is not null {
+    if flag {
+      return fold(start, 0x22)
+    }
+    return fold(start, 0x33)
+  }
+  return fold(start, (0x44 + v.str().len()) as uint64)
+}
+
+func parseJson(text: str) -> uint64 {
+  return jsonFold(0, try! json.parse(text))
+}
+
+class Node {
+  let a: uint64
+  let b: uint64
+  let c: uint64
+  let d: uint64
+}
+
+func arenaAlloc(n: int) -> uint64 {
+  var nodes: list<Node> = []
+  var last: uint64 = 0
+  for i in range(n) {
+    let u = i as uint64
+    last = u
+    nodes.push(Node(u, mix(u), u + 1, mix(u + 1)))
+  }
+  var h = fold(last, nodes.len() as uint64)
+  for nd in nodes {
+    h = absorb(absorb(absorb(absorb(h, nd.a), nd.b), nd.c), nd.d)
+  }
+  return h
+}
+
+func interner(keys: list<str>) -> uint64 {
+  var ids: dict<str, int> = {}
+  var s: uint64 = 0
+  for k in keys {
+    let known = ids.get(k)
+    if known is not null {
+      s += known as uint64
+    } else {
+      let id = ids.len()
+      ids[k] = id
+      s += id as uint64
+    }
+  }
+  return fold(s, ids.len() as uint64)
+}
+
+func popcount(value: uint64) -> uint64 {
+  var x = value
+  x -= x >> 1 & 0x5555555555555555
+  x = (x & 0x3333333333333333) + (x >> 2 & 0x3333333333333333)
+  x = x + (x >> 4) & 0x0f0f0f0f0f0f0f0f
+  return x * 0x0101010101010101 >> 56
+}
+
+func bitsetAnd(a: list<uint64>, b: list<uint64>) -> uint64 {
+  let n = a.len()
+  var c: list<uint64> = list.filled(n, 0 as uint64)
+  for i in range(n) {
+    c[i] = a[i] & b[i]
+  }
+  var ones: uint64 = 0
+  for w in c {
+    ones += popcount(w)
+  }
+  return ones
+}
+
+func mapLookup(m: dict<int, uint64>, n: int) -> uint64 {
+  var s: uint64 = 0
+  for i in range(n) {
+    s += m.getOr(i, 0 as uint64)
+  }
+  return s
+}
+
+func mapStrInsert(keys: list<str>) -> uint64 {
+  var m: dict<str, int> = {}
+  for i in range(keys.len()) {
+    m[keys[i]] = i
+  }
+  var h = fold(m.len() as uint64, keys[0].len() as uint64)
+  for k in m {
+    for b in k.bytes() {
+      h = fold(h, b as uint64)
+    }
+    h = absorb(absorb(h, k.len() as uint64), m[k] as uint64)
+  }
+  for i in range(0, keys.len(), 8) {
+    h = absorb(h, (m[keys[i]] ^ i) as uint64)
+  }
+  return h
+}
+
+func strPush(n: int) -> uint64 {
+  var s = ""
+  var sum: uint64 = 0
+  for i in range(n) {
+    s += "abcdefgh"
+    if s.len() == 4096 {
+      sum += s.byteAt(i & 4095) as uint64
+      s = ""
+    }
+  }
+  return sum ^ (s.len() as uint64)
+}
+
+func countWords(n: int) -> uint64 {
+  var words: list<str> = []
+  for i in range(256) {
+    words.push("word${i + 100}")
+  }
+  var m: dict<str, int> = {}
+  for i in range(n) {
+    let w = words[i * 7 & 255]
+    m[w] = m.getOr(w, 0) + 1
+  }
+  return (m.len() ^ m.getOr(words[3], 0)) as uint64
+}
+
+func sortStrings(n: int) -> uint64 {
+  var base: list<str> = []
+  for i in range(256) {
+    base.push("key_${i * 2654435761 % 1000003 + 1000000}")
+  }
+  var sum: uint64 = 0
+  for p in range(n / 256) {
+    var v = base.copy()
+    v.sort()
+    var word: uint64 = 0
+    for i in range(256) {
+      for b in v[i].bytes() {
+        word = word * 31 + (b as uint64)
+      }
+      if i < 255 and v[i + 1] < v[i] {
+        word += (i + 1) as uint64
+      }
+    }
+    sum += word
+  }
+  return sum
+}
+
+func joinStrings(n: int) -> uint64 {
+  var parts: list<str> = []
+  for i in range(8) {
+    parts.push("part${i}")
+  }
+  var seps: list<str> = []
+  for k in range(64) {
+    seps.push(",${k}")
+  }
+  var h = FNV_BASIS
+  for i in range(n) {
+    let joined = seps[i & 63].join(parts)
+    h = fold(h, (joined.len() ^ i) as uint64)
+    for b in joined.bytes() {
+      h = fold(h, b as uint64)
+    }
+  }
+  return h
+}
+
+func sortNumbers(n: int) -> uint64 {
+  var sum: uint64 = 0
+  for p in range(n / 4096) {
+    var v: list<uint64> = []
+    for i in range(4096) {
+      v.push(mix((p << 12 | i) as uint64))
+    }
+    v.sort()
+    var word: uint64 = 0
+    for i in range(4095) {
+      word = word * 31 + v[i]
+      if v[i] > v[i + 1] {
+        word += (i + 1) as uint64
+      }
+    }
+    sum += word * 31 + v[4095]
+  }
+  return sum
+}
+
+func bytesPush(n: int) -> uint64 {
+  var b: list<uint8> = []
+  for i in range(n) {
+    b.push((i & 255) as uint8)
+  }
+  return (b.len() ^ (b[n / 2] as int)) as uint64
+}
+
+func mapInsert(n: int) -> uint64 {
+  var sum: uint64 = 0
+  for p in range(n / 4096) {
+    var m: dict<int, int> = {}
+    for i in range(4096) {
+      m[(i + p) * 2654435761] = i
+    }
+    sum += (m.len() + m.getOr((p + 5) * 2654435761, 0)) as uint64
+  }
+  return sum
+}
+
+func indexWrite(n: int) -> uint64 {
+  var v = list.filled(4096, 0)
+  for i in range(n) {
+    v[i * 7 & 4095] = i
+  }
+  return (v[0] ^ v[4095]) as uint64
+}
+
+func pushPop(n: int) -> uint64 {
+  var v: list<int> = []
+  for i in range(n) {
+    v.push(i)
+  }
+  var sum = 0
+  for i in range(n) {
+    sum += v.pop() ?? 0
+  }
+  return sum as uint64
+}
+
+func push(n: int) -> uint64 {
+  var v: list<int> = []
+  for i in range(n) {
+    v.push(i)
+  }
+  return (v.len() ^ v[v.len() - 1]) as uint64
+}
+
+func siftDown(a: list<int>, start: int, end: int) {
+  var root = start
+  while true {
+    var child = 2 * root + 1
+    if child >= end {
+      return
+    }
+    if child + 1 < end and a[child] < a[child + 1] {
+      child += 1
+    }
+    let parentValue = a[root]
+    let childValue = a[child]
+    if parentValue >= childValue {
+      return
+    }
+    a[root] = childValue
+    a[child] = parentValue
+    root = child
+  }
+}
+
+func heapsort(n: int) -> uint64 {
+  var a: list<int> = []
+  var rng: uint64 = 2
+  for i in range(n) {
+    rng = lcg(rng)
+    a.push(((rng >> 33) as int) - 1073741824)
+  }
+  var i = n / 2
+  while i > 0 {
+    i -= 1
+    siftDown(a, i, n)
+  }
+  var end = n
+  while end > 1 {
+    end -= 1
+    let top = a[0]
+    a[0] = a[end]
+    a[end] = top
+    siftDown(a, 0, end)
+  }
+  var h: uint64 = 0
+  for k in range(n) {
+    h += (a[k] as uint64) * ((k + 1) as uint64)
+  }
+  return h
+}
+
+class Particle {
+  var x: int
+  var y: int
+  var vx: int
+  var vy: int
+}
+
+let WIDTH = 1048576
+
+func step(ps: list<Particle>) {
+  for p in ps {
+    p.vy += 1
+    p.x += p.vx
+    p.y += p.vy
+    if p.x < 0 {
+      p.x = -p.x
+      p.vx = -p.vx
+    }
+    if p.x >= WIDTH {
+      p.x = 2 * (WIDTH - 1) - p.x
+      p.vx = -p.vx
+    }
+    if p.y < 0 {
+      p.y = -p.y
+      p.vy = -p.vy
+    }
+    if p.y >= WIDTH {
+      p.y = 2 * (WIDTH - 1) - p.y
+      p.vy = -p.vy
+    }
+  }
+}
+
+func particles(n: int, steps: int) -> uint64 {
+  var ps: list<Particle> = []
+  var rng: uint64 = 1
+  for i in range(n) {
+    rng = lcg(rng)
+    let x = ((rng >> 33) % (WIDTH as uint64)) as int
+    rng = lcg(rng)
+    let y = ((rng >> 33) % (WIDTH as uint64)) as int
+    rng = lcg(rng)
+    let vx = (((rng >> 33) % 2001) as int) - 1000
+    rng = lcg(rng)
+    let vy = (((rng >> 33) % 2001) as int) - 1000
+    ps.push(Particle(x, y, vx, vy))
+  }
+  for s in range(steps) {
+    step(ps)
+  }
+  var h: uint64 = 0
+  for p in ps {
+    h = h * 1000003 + (p.x as uint64)
+    h = h * 1000003 + (p.y as uint64)
+    h = h * 1000003 + (p.vx as uint64)
+    h = h * 1000003 + (p.vy as uint64)
+  }
+  return h
+}
+
+func hofChain(xs: list<uint64>, thresh: uint64, factor: uint64, salt: uint64) -> uint64 {
+  return xs
+    .filter(func(x: uint64) => x & 0xffff >= thresh)
+    .map(func(x: uint64) => x * factor ^ salt)
+    .reduce(func(acc: uint64, x: uint64) => (acc ^ x) * 0x100000001b3, FNV_BASIS)
+}
+
+class EvalError impl Error {
+  let kind: int
+  let value: uint64
+
+  func message() -> str {
+    return "eval error ${self.kind}"
+  }
+}
+
+func failStep(depth: int, x: uint64, trigger: bool, tag: int) throws EvalError -> uint64 {
+  if depth == 0 {
+    if trigger {
+      let kind = tag % 3
+      if kind == 0 {
+        throw EvalError(0, tag as uint64)
+      }
+      if kind == 1 {
+        throw EvalError(1, (tag + 1) as uint64)
+      }
+      throw EvalError(2, x)
+    }
+    return (x ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9
+  }
+  let d = depth as uint64
+  let pre = x + d * 0x517cc1b7 ^ x >> 13
+  let inner = try failStep(depth - 1, pre, trigger, tag)
+  return (inner ^ pre) + d * 0x100000001b3
+}
+
+func failsPropagate(n: int, depth: int) -> uint64 {
+  var acc = FNV_BASIS
+  for i in range(n) {
+    let v: uint64 = try failStep(
+      depth,
+      (i as uint64) * 0x9e3779b97f4a7c15 + 17,
+      i % 50 == 0,
+      i,
+    ) catch e: EvalError {
+      e.value ^ (((e.kind + 1) * 0x1111) as uint64)
+    }
+    acc = fold(acc, v)
+  }
+  return acc
+}
+
+class ChurnSlot {
+  let nums: list<uint64>
+  let label: str
+  let left: list<uint64>
+  let right: list<uint64>
+
+  func digest() -> uint64 {
+    let n = self.nums.len()
+    let sl = self.label.len()
+    let nv = self.nums[0] ^ self.nums[n / 2] ^ self.nums[n - 1] ^ (n as uint64)
+    let sv = (sl ^ self.label.byteAt(0) << 8 ^ self.label.byteAt(sl - 1) << 16) as uint64
+    let pv = self.left[0] ^ self.left[1] ^ self.right[0] ^ self.right[1]
+    return nv + sv + pv
+  }
+}
+
+func churnSlot(step: int) -> ChurnSlot {
+  let h = mix((step as uint64) + 0x243f6a8885a308d3)
+  let bucket = h & 3
+  var vlen: uint64 = 0
+  if bucket < 2 {
+    vlen = 4 + (h >> 2) % 29
+  } else if bucket == 2 {
+    vlen = 33 + (h >> 2) % 96
+  } else {
+    vlen = 129 + (h >> 2) % 128
+  }
+  var nums: list<uint64> = []
+  for k in range(vlen as int) {
+    nums.push(h ^ (k as uint64) * 0x9e3779b9)
+  }
+  let slen = 8 + (((h >> 12) % 57) as int)
+  var label = ""
+  for j in range(slen) {
+    label += BYTES[97 + ((h + (j as uint64) & 15) as int)]
+  }
+  return ChurnSlot(nums, label, [h, h ^ (step as uint64)], [h + 1, step as uint64])
+}
+
+func allocChurn(steps: int) -> uint64 {
+  var ring: list<ChurnSlot> = []
+  for i in range(256) {
+    ring.push(churnSlot(i))
+  }
+  var acc = FNV_BASIS
+  for i in range(256, steps + 256) {
+    let idx = i & 255
+    acc = fold(acc, ring[idx].digest())
+    ring[idx] = churnSlot(i)
+  }
+  for slot in ring {
+    acc = fold(acc, slot.digest())
+  }
+  return acc
+}
+
+func nestedMap(keys: list<str>, ops: int) -> uint64 {
+  let nkeys = keys.len()
+  var m: dict<str, list<uint64>> = {}
+  for i in range(ops) {
+    let key = keys[(mix(i as uint64) % (nkeys as uint64)) as int]
+    let val = mix((i as uint64) + 0x9e3779b9)
+    var bucket = m.get(key)
+    if bucket is null {
+      var fresh: list<uint64> = []
+      m[key] = fresh
+      bucket = fresh
+    }
+    bucket.push(val)
+    if i & 7 == 0 {
+      bucket[0] += val
+    }
+  }
+  var acc = FNV_BASIS
+  for k in range(nkeys) {
+    let v = m.get(keys[k])
+    if v is not null {
+      v.sort()
+      let len = v.len()
+      var sum: uint64 = 0
+      for x in v {
+        sum += x
+      }
+      let sig = fold(fold(fold(len as uint64, v[0]), v[len / 2]), v[len - 1] ^ sum)
+      acc = fold(acc, (k as uint64) ^ sig)
+    }
+  }
+  return acc
+}
+
+func sha256(data: str) -> uint64 {
+  let digest = hash.Sha256().update(data).digest()
+  var acc = FNV_BASIS
+  for w in range(4) {
+    var word: uint64 = 0
+    for i in range(7, -1, -1) {
+      word = word << 8 | (digest.byteAt(w * 8 + i) as uint64)
+    }
+    acc = fold(acc, word)
+  }
+  return acc
+}
+
+func bodyValues() -> list<Body> {
+  let solar = 4.0 * 3.141592653589793 * 3.141592653589793
+  let days = 365.24
+  var b = [
+    Body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, solar),
+    Body(
+      4.841431442464721,
+      -1.1603200440274284,
+      -0.10362204447112311,
+      0.001660076642744037 * days,
+      0.007699011184197404 * days,
+      -0.0000690460016972063 * days,
+      0.0009547919384243266 * solar,
+    ),
+    Body(
+      8.34336671824458,
+      4.124798564124305,
+      -0.4035234171143214,
+      -0.002767425107268624 * days,
+      0.004998528012349172 * days,
+      0.000023041729757376393 * days,
+      0.0002858859806661308 * solar,
+    ),
+    Body(
+      12.894369562139131,
+      -15.111151401698631,
+      -0.22330757889265573,
+      0.002964601375647616 * days,
+      0.0023784717395948095 * days,
+      -0.000029658956854023756 * days,
+      0.00004366244043351563 * solar,
+    ),
+    Body(
+      15.379697114850917,
+      -25.919314609987964,
+      0.17925877295037118,
+      0.0026806777249038932 * days,
+      0.001628241700382423 * days,
+      -0.00009515922545197159 * days,
+      0.000051513890204661145 * solar,
+    ),
+  ]
+  var px = 0.0
+  var py = 0.0
+  var pz = 0.0
+  for v in b {
+    px += v.vx * v.mass
+    py += v.vy * v.mass
+    pz += v.vz * v.mass
+  }
+  b[0].vx = -px / solar
+  b[0].vy = -py / solar
+  b[0].vz = -pz / solar
+  return b
+}
+
+class Body {
+  var x: float
+  var y: float
+  var z: float
+  var vx: float
+  var vy: float
+  var vz: float
+  let mass: float
+}
+
+func energy(b: list<Body>) -> float {
+  var e = 0.0
+  for i in range(b.len()) {
+    let p = b[i]
+    e += 0.5 * p.mass * (p.vx * p.vx + p.vy * p.vy + p.vz * p.vz)
+    for j in range(i + 1, b.len()) {
+      let q = b[j]
+      let dx = p.x - q.x
+      let dy = p.y - q.y
+      let dz = p.z - q.z
+      e -= p.mass * q.mass / math.sqrt(dx * dx + dy * dy + dz * dz)
+    }
+  }
+  return e
+}
+
+func advance(b: list<Body>) {
+  let n = b.len()
+  for i in range(n) {
+    let p = b[i]
+    for j in range(i + 1, n) {
+      let q = b[j]
+      let dx = p.x - q.x
+      let dy = p.y - q.y
+      let dz = p.z - q.z
+      let d2 = dx * dx + dy * dy + dz * dz
+      let mag = 0.01 / (d2 * math.sqrt(d2))
+      p.vx -= dx * q.mass * mag
+      p.vy -= dy * q.mass * mag
+      p.vz -= dz * q.mass * mag
+      q.vx += dx * p.mass * mag
+      q.vy += dy * p.mass * mag
+      q.vz += dz * p.mass * mag
+    }
+  }
+  for p in b {
+    p.x += 0.01 * p.vx
+    p.y += 0.01 * p.vy
+    p.z += 0.01 * p.vz
+  }
+}
+
+func floatBits(x: float) -> uint64 {
+  var value = x
+  return *(&value as *uint64)
+}
+
+func nbody(steps: int) -> uint64 {
+  let b = bodyValues()
+  let before = energy(b)
+  for s in range(steps) {
+    advance(b)
+  }
+  return fold(floatBits(before), floatBits(energy(b)))
+}
+
+let SCALES = [10.0, 100.0, 1000.0, 10000.0]
+
+func genFloats(n: int) -> list<float> {
+  var out: list<float> = []
+  for i in range(n) {
+    let h = mix((i as uint64) + 0x9e3779b97f4a7c15)
+    let kind = i & 3
+    var v = 0.0
+    if kind == 0 {
+      v = (h % 1000001) as float
+    } else if kind == 1 {
+      v = ((h % 100000000) as float) / SCALES[(h >> 28 & 3) as int]
+    } else {
+      var exponent: uint64 = 980 + (h >> 52) % 41
+      if kind == 3 {
+        exponent = 1040 + (h >> 52) % 51
+      }
+      var bits = exponent << 52 | h & 0x000fffffffffffff
+      v = *(&bits as *float)
+    }
+    if h >> 63 != 0 {
+      v = -v
+    }
+    out.push(v)
+  }
+  return out
+}
+
+func floatText(vals: list<float>) -> uint64 {
+  var acc = FNV_BASIS
+  for v in vals {
+    acc = fold(acc, floatBits("${v}".parseFloat() ?? 0.0))
+  }
+  return acc
+}
+
+func genBits(n: int, salt: int) -> list<uint64> {
+  var out = list.filled((n + 63) / 64, 0 as uint64)
+  for i in range(n) {
+    if mix((i + salt) as uint64) & 1 == 0 {
+      out[i / 64] |= (1 as uint64) << ((i % 64) as uint64)
+    }
+  }
+  return out
+}
+
+func genMap(n: int) -> dict<int, uint64> {
+  var m: dict<int, uint64> = {}
+  for i in range(n) {
+    m[i] = mix(i as uint64)
+  }
+  return m
+}
+
+// ── Harness ────────────────────────────────────────────────────────────────
+
+let only = args().get(0)
+var failed = false
+
+func row(name: str, expected: uint64, body: func() -> uint64) {
+  var times: list<int> = []
+  for sample in range(5) {
+    let start = time.monotonicNanos()
+    let sum = body()
+    times.push(time.monotonicNanos() - start)
+    if sum != expected {
+      eprint("${name}: checksum ${sum}, expected ${expected}")
+      failed = true
+      return
+    }
+  }
+  times.sort()
+  print("ROW ${name} ${expected} ${times[2]}")
+}
+
+// Runs the row `name`; `make` makes its input, outside the timed part, and returns the timed work.
+func rowOn(name: str, expected: uint64, make: func() -> func() -> uint64) {
+  if only is null or only == name {
+    row(name, expected, make())
+  }
+}
+
+func plainRow(name: str, expected: uint64, body: func() -> uint64) {
+  if only is null or only == name {
+    row(name, expected, body)
+  }
+}
+
+rowOn("vec_sum_i64", 4345562413545316847, func() -> func() -> uint64 {
+    let words = genWords(4000000)
+    return func() => vecSum(words)
+  })
+rowOn("bytes_eq", 9223373140015448499, func() -> func() -> uint64 {
+    let a = genBytes(8388608)
+    let b = genBytes(8388608)
+    return func() => bytesEq(a, b)
+  })
+rowOn("str_split_lines", 9352197010912807835, func() -> func() -> uint64 {
+    let text = genText(4194304)
+    return func() => splitLines(text)
+  })
+rowOn("u64_to_str", 8048202122250759841, func() -> func() -> uint64 {
+    let words = genWords(4000000)
+    return func() => numbersToText(words)
+  })
+rowOn("str_to_u64", 3964911682768602976, func() -> func() -> uint64 {
+    let texts = genDecimals(200000)
+    return func() => textToNumbers(texts)
+  })
+rowOn("json_parse", 6145850015119858939, func() -> func() -> uint64 {
+    let text = genJson(20000)
+    return func() => parseJson(text)
+  })
+plainRow("arena_alloc_20k", 4157623800711223101, func() => arenaAlloc(20000))
+rowOn("interner_100k", 335537939388404528, func() -> func() -> uint64 {
+    let keys = genKeys(100000)
+    return func() => interner(keys)
+  })
+rowOn("bitset_and", 2502005, func() -> func() -> uint64 {
+    let a = genBits(10000000, 0)
+    let b = genBits(10000000, 999)
+    return func() => bitsetAnd(a, b)
+  })
+rowOn("map_u64_lookup", 13369913820321557215, func() -> func() -> uint64 {
+    let m = genMap(200000)
+    return func() => mapLookup(m, 200000)
+  })
+rowOn("map_str_insert", 12306548881492584688, func() -> func() -> uint64 {
+    let keys = genKeys(100000)
+    return func() => mapStrInsert(keys)
+  })
+plainRow("str_push", 203624, func() => strPush(1000000))
+plainRow("map_count_words", 8069, func() => countWords(2000000))
+plainRow("vec_sort_str", 7950942634379697200, func() => sortStrings(51200))
+plainRow("str_join", 1578049624353074157, func() => joinStrings(200000))
+plainRow("vec_sort_u64", 16704508262310475366, func() => sortNumbers(262144))
+plainRow("bytes_push", 4000128, func() => bytesPush(4000000))
+plainRow("map_insert_u64", 4199424, func() => mapInsert(4194304))
+plainRow("vec_index_write", 585, func() => indexWrite(4000000))
+plainRow("vec_push_pop", 7999998000000, func() => pushPop(4000000))
+plainRow("vec_push", 511, func() => push(4000000))
+plainRow("heapsort", 12501212581290341983, func() => heapsort(1048576))
+plainRow("nbody", 7590811516298630182, func() => nbody(2000000))
+plainRow("particles", 3184925146738312960, func() => particles(4096, 20000))
+rowOn("closure_hof_chain", 512388086628231246, func() -> func() -> uint64 {
+    let xs = hofData(500000)
+    return func() => hofChain(xs, 16384, 0x9e3779b97f4a7c15, 0xbf58476d1ce4e5b9)
+  })
+plainRow("fails_propagate", 6118373315698586992, func() => failsPropagate(200000, 8))
+plainRow("alloc_churn_mixed", 9191024116632253036, func() => allocChurn(200000))
+rowOn("nested_map_vec_mut", 11007074721065753643, func() -> func() -> uint64 {
+    let keys = genSymbolKeys(2000)
+    return func() => nestedMap(keys, 200000)
+  })
+rowOn("f64_parse_and_fmt", 12830139582734319371, func() -> func() -> uint64 {
+    let vals = genFloats(100000)
+    return func() => floatText(vals)
+  })
+rowOn("sha256_16mb", 43103942432057300, func() -> func() -> uint64 {
+    let data = genBytes(16777216)
+    return func() => sha256(data)
+  })
+
+if failed {
+  exit(1)
+}
