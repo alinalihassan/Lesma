@@ -55,6 +55,16 @@ public:
   /// Attaches known runtime attributes (`NoUnwind`, memory effects, `NoReturn`/`Cold`) to \p fn.
   auto applyRuntimeAttrs(llvm::Function* fn) -> void;
 
+  /// Memory for objects and buffers: the runtime's small-block allocator, or the C library's on
+  /// WebAssembly. A block from either goes back through emitHeapFree (null too).
+  [[nodiscard]] auto emitHeapAlloc(llvm::Value* bytes, const llvm::Twine& name = "")
+      -> llvm::Value*;
+  [[nodiscard]] auto emitHeapRealloc(llvm::Value* block, llvm::Value* bytes) -> llvm::Value*;
+  auto emitHeapFree(llvm::Value* block) -> void;
+
+  /// The whole program starts no thread.
+  [[nodiscard]] auto isSingleThreaded() const -> bool { return singleThreaded; }
+
   // ARC operations
   [[nodiscard]] auto emitArcAlloc(llvm::Value* payloadBytes, llvm::Function* destroyFn,
                                   const llvm::Twine& name = "arc") -> llvm::Value*;

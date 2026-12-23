@@ -22,6 +22,8 @@ func extern atoll(s: cstr) -> int
 // atof(s) is strtod(s, NULL); strtod itself takes an end pointer it writes through.
 func extern atof(s: cstr) -> float
 
+func extern strtoll(s: cstr, end: *int, base: int32) -> int
+
 func extern strtod(s: cstr, end: *int) -> float
 
 // C's `int` is 32 bits: a function returning one is declared `-> int32`, not `-> int`. Read as a
@@ -61,6 +63,12 @@ func extern rename(old_path: cstr, new_path: cstr) -> int32
 func extern __lesma_rt_str_find(hay: cstr, hayLen: int, needle: cstr, needleLen: int) -> int
 
 func extern __lesma_rt_str_count(hay: cstr, hayLen: int, needle: cstr, needleLen: int) -> int
+
+func extern __lesma_rt_bytes_equal(a: cstr, b: cstr, len: int) -> uint8
+
+func extern __lesma_rt_parse_int(s: cstr, len: int, value: *int) -> uint8
+
+func extern __lesma_rt_parse_float(s: cstr, len: int, value: *float) -> uint8
 
 func extern __lesma_rt_str_is_digit(s: cstr, len: int) -> uint8
 
@@ -390,13 +398,15 @@ export class list<T> impl Iterable<T> {
       __buffer_push(self.storage, value)
       return
     }
-    __buffer_push(self.storage, __buffer_get(self.storage, n - 1))
-    var i: int = n - 1
+    // The later elements move up as they are: their counts do not change.
+    __buffer_reserve(self.storage, n + 1)
+    var i: int = n
     while i > at {
-      __buffer_set(self.storage, i, __buffer_get(self.storage, i - 1))
+      __buffer_move_unchecked(self.storage, i, i - 1)
       i -= 1
     }
-    __buffer_set(self.storage, at, value)
+    __buffer_init_unchecked(self.storage, at, value)
+    __buffer_set_len(self.storage, n + 1)
   }
   // Removes and returns the element at index (null when out of range).
   func removeAt(index: int) -> T? {
@@ -404,30 +414,33 @@ export class list<T> impl Iterable<T> {
     if index < 0 or index >= n {
       return null
     }
-    let removed = __buffer_get(self.storage, index)
+    let removed = __buffer_take_unchecked(self.storage, index)
     var i: int = index
     while i < n - 1 {
-      __buffer_set(self.storage, i, __buffer_get(self.storage, i + 1))
+      __buffer_move_unchecked(self.storage, i, i + 1)
       i += 1
     }
-    __buffer_pop(self.storage)
+    __buffer_set_len(self.storage, n - 1)
     return removed
   }
   func extend(other: list<T>) {
-    var i: int = 0
+    let start = self.len()
     let n = other.len()
+    __buffer_reserve(self.storage, start + n)
+    var i: int = 0
     while i < n {
-      __buffer_push(self.storage, other[i])
+      __buffer_init_unchecked(self.storage, start + i, __buffer_get_unchecked(other.storage, i))
       i += 1
     }
+    __buffer_set_len(self.storage, start + n)
   }
   func reverse() {
     var i: int = 0
     var j: int = self.len() - 1
     while i < j {
-      let tmp = __buffer_get(self.storage, i)
-      __buffer_set(self.storage, i, __buffer_get(self.storage, j))
-      __buffer_set(self.storage, j, tmp)
+      let tmp = __buffer_take_unchecked(self.storage, i)
+      __buffer_move_unchecked(self.storage, i, j)
+      __buffer_init_unchecked(self.storage, j, tmp)
       i += 1
       j -= 1
     }
@@ -456,9 +469,15 @@ export class list<T> impl Iterable<T> {
       hi = n
     }
     var out: list<T> = []
-    while lo < hi {
-      __buffer_push(out.storage, __buffer_get(self.storage, lo))
-      lo += 1
+    if lo < hi {
+      let count = hi - lo
+      __buffer_reserve(out.storage, count)
+      var i: int = 0
+      while i < count {
+        __buffer_init_unchecked(out.storage, i, __buffer_get_unchecked(self.storage, lo + i))
+        i += 1
+      }
+      __buffer_set_len(out.storage, count)
     }
     return out
   }
@@ -556,90 +575,100 @@ export class list<T> impl Iterable<T> {
       i += 1
     }
   }
-  // Stable ascending sort by `<` (Highway SIMD radix sort for int/float; bottom-up merge sort).
+  // Stable ascending sort by `<`. Numbers and strings have a sort of their own in the runtime.
   func sort() {
-    let n = self.len()
-    if n < 2 {
+    if self.len() < 2 or __buffer_sort_numeric(self.storage) {
       return
     }
-    if __buffer_sort_numeric(self.storage) {
-      return
-    }
-    var src: __buffer<T> = self.storage
-    var dst: __buffer<T> = __buffer_copy(self.storage)
-    var width: int = 1
-    while width < n {
-      var lo: int = 0
-      while lo < n {
-        var mid: int = lo + width
-        if mid > n {
-          mid = n
-        }
-        var hi: int = lo + 2 * width
-        if hi > n {
-          hi = n
-        }
-        var i: int = lo
-        var j: int = mid
-        var k: int = lo
-        while k < hi {
-          if i < mid and (j >= hi or not (__buffer_get(src, j) < __buffer_get(src, i))) {
-            __buffer_set(dst, k, __buffer_get(src, i))
-            i += 1
-          } else {
-            __buffer_set(dst, k, __buffer_get(src, j))
-            j += 1
-          }
-          k += 1
-        }
-        lo = hi
-      }
-      let swap = src
-      src = dst
-      dst = swap
-      width = width * 2
-    }
-    self.storage = src
+    self.sort(func(a: T, b: T) -> bool => a < b)
   }
   // Stable sort where less(a, b) says whether a goes before b.
   func sort(less: func(T, T) -> bool) {
     let n = self.len()
-    if n < 2 {
+    var ordered: int = 1
+    while ordered < n
+      and not less(__buffer_get(self.storage, ordered), __buffer_get(self.storage, ordered - 1)) {
+      ordered += 1
+    }
+    if ordered >= n {
       return
     }
-    var src: __buffer<T> = self.storage
-    var dst: __buffer<T> = __buffer_copy(self.storage)
-    var width: int = 1
-    while width < n {
-      var lo: int = 0
-      while lo < n {
-        var mid: int = lo + width
-        if mid > n {
-          mid = n
-        }
-        var hi: int = lo + 2 * width
-        if hi > n {
-          hi = n
-        }
-        var i: int = lo
-        var j: int = mid
-        var k: int = lo
-        while k < hi {
-          if i < mid and (j >= hi or not less(__buffer_get(src, j), __buffer_get(src, i))) {
-            __buffer_set(dst, k, __buffer_get(src, i))
-            i += 1
-          } else {
-            __buffer_set(dst, k, __buffer_get(src, j))
-            j += 1
-          }
-          k += 1
-        }
-        lo = hi
+    // A merge sort, bottom-up from short runs put in order by insertion. It works on a copy, so
+    // `less` may read this list, and moves the elements between two buffers as they are: their
+    // counts do not change, and the buffer they left has length 0.
+    var src: __buffer<T> = __buffer_copy(self.storage)
+    var lo: int = 0
+    while lo < n {
+      var hi: int = lo + 8
+      if hi > n {
+        hi = n
       }
-      let swap = src
-      src = dst
-      dst = swap
-      width = width * 2
+      var i: int = lo + 1
+      while i < hi {
+        if less(__buffer_get_unchecked(src, i), __buffer_get_unchecked(src, i - 1)) {
+          let value = __buffer_take_unchecked(src, i)
+          var j: int = i
+          while j > lo and less(value, __buffer_get_unchecked(src, j - 1)) {
+            __buffer_move_unchecked(src, j, j - 1)
+            j -= 1
+          }
+          __buffer_init_unchecked(src, j, value)
+        }
+        i += 1
+      }
+      lo = hi
+    }
+    if n > 8 {
+      var dst: __buffer<T> = __buffer_new<T>()
+      __buffer_reserve(dst, n)
+      var width: int = 8
+      while width < n {
+        lo = 0
+        while lo < n {
+          var mid: int = lo + width
+          if mid > n {
+            mid = n
+          }
+          var hi: int = mid + width
+          if hi > n {
+            hi = n
+          }
+          var i: int = lo
+          var j: int = mid
+          var k: int = lo
+          // Two runs already in order are one.
+          if mid < hi
+            and less(__buffer_get_unchecked(src, mid), __buffer_get_unchecked(src, mid - 1)) {
+            while i < mid and j < hi {
+              if less(__buffer_get_unchecked(src, j), __buffer_get_unchecked(src, i)) {
+                __buffer_init_unchecked(dst, k, __buffer_take_unchecked(src, j))
+                j += 1
+              } else {
+                __buffer_init_unchecked(dst, k, __buffer_take_unchecked(src, i))
+                i += 1
+              }
+              k += 1
+            }
+          }
+          while i < mid {
+            __buffer_init_unchecked(dst, k, __buffer_take_unchecked(src, i))
+            i += 1
+            k += 1
+          }
+          while j < hi {
+            __buffer_init_unchecked(dst, k, __buffer_take_unchecked(src, j))
+            j += 1
+            k += 1
+          }
+          lo = hi
+        }
+        __buffer_set_len(src, 0)
+        __buffer_set_len(dst, n)
+        let swap = src
+        src = dst
+        dst = swap
+        width = width * 2
+      }
     }
     self.storage = src
   }
@@ -806,19 +835,18 @@ export class dict<K, V> impl Iterable<K> {
     var pos: int = h & self.slotMask
     var step: int = 0
     while true {
-      let pair = __swiss_match(self.ctrl, pos, h2)
-      var matchMask: int = pair & 65535
+      var matchMask: int = __swiss_match(self.ctrl, pos, h2)
       while matchMask != 0 {
-        let slot = pos + __swiss_ctz(matchMask) & self.slotMask
+        let slot = pos + (__swiss_ctz(matchMask) >> 2) & self.slotMask
         let entry = __buffer_get_unchecked(self.slots, slot) as int
         if __buffer_get_unchecked(self.keyBuf, entry) == key {
           return slot
         }
         matchMask = matchMask & matchMask - 1
       }
-      let emptyMask = pair >> 16
+      let emptyMask = __swiss_match(self.ctrl, pos, 128)
       if emptyMask != 0 {
-        let free = pos + __swiss_ctz(emptyMask) & self.slotMask
+        let free = pos + (__swiss_ctz(emptyMask) >> 2) & self.slotMask
         return 0 - (free << 7 | h2) - 1
       }
       step += 16
@@ -855,10 +883,9 @@ export class dict<K, V> impl Iterable<K> {
     var pos: int = h & self.slotMask
     var step: int = 0
     while true {
-      let pair = __swiss_match(self.ctrl, pos, h2)
-      let emptyMask = pair >> 16
+      let emptyMask = __swiss_match(self.ctrl, pos, 128)
       if emptyMask != 0 {
-        let slot = pos + __swiss_ctz(emptyMask) & self.slotMask
+        let slot = pos + (__swiss_ctz(emptyMask) >> 2) & self.slotMask
         __swiss_set_slot(self.ctrl, self.slots, self.slotMask, slot, h2, entry)
         return
       }
@@ -881,7 +908,12 @@ export class dict<K, V> impl Iterable<K> {
       return
     }
     if self.dead == 0 {
-      self.rebuildIndex(newLen, newLen)
+      // Every rebuild hashes all keys again: a table four times as large while it is small.
+      if newLen < 65536 {
+        self.rebuildIndex(newLen, newLen * 2)
+      } else {
+        self.rebuildIndex(newLen, newLen)
+      }
       return
     }
     self.compact()
@@ -999,10 +1031,9 @@ export class dict<K, V> impl Iterable<K> {
     var step: int = 0
     var emptySlot: int = 0
     while true {
-      let pair = __swiss_match(self.ctrl, pos, h2)
-      var matchMask: int = pair & 65535
+      var matchMask: int = __swiss_match(self.ctrl, pos, h2)
       while matchMask != 0 {
-        let slot = pos + __swiss_ctz(matchMask) & self.slotMask
+        let slot = pos + (__swiss_ctz(matchMask) >> 2) & self.slotMask
         let entry = __buffer_get_unchecked(self.slots, slot) as int
         if __buffer_get_unchecked(self.keyBuf, entry) == key {
           self.lastHit = entry
@@ -1011,9 +1042,9 @@ export class dict<K, V> impl Iterable<K> {
         }
         matchMask = matchMask & matchMask - 1
       }
-      let emptyMask = pair >> 16
+      let emptyMask = __swiss_match(self.ctrl, pos, 128)
       if emptyMask != 0 {
-        emptySlot = pos + __swiss_ctz(emptyMask) & self.slotMask
+        emptySlot = pos + (__swiss_ctz(emptyMask) >> 2) & self.slotMask
         break
       }
       step += 16
@@ -1320,6 +1351,10 @@ export class str impl Iterable<str> {
    * holding one 0 byte).
    */
   static func fromByte(byte: int) -> str {
+    if __str_rt_is_native() {
+      var bytes: int = byte & 255
+      return __str_rt_new(&bytes as cstr, 1)
+    }
     var buf: cstr = malloc(2) as cstr
     __cstr_byte_set(buf, 0, byte as uint8)
     __cstr_byte_set(buf, 1, 0 as uint8)
@@ -1334,6 +1369,9 @@ export class str impl Iterable<str> {
   }
   // An empty string of its own (the str frees its buffer).
   private static func empty() -> str {
+    if __str_rt_is_native() {
+      return __str_rt_new(0 as cstr, 0)
+    }
     var buf: cstr = malloc(1) as cstr
     __cstr_byte_set(buf, 0, 0 as uint8)
     return str(buf, 0, true)
@@ -1417,7 +1455,15 @@ export class str impl Iterable<str> {
     return str.copyOf(__cstr_offset(self.storage, 0), j + 1)
   }
   func trim() -> str {
-    return self.trimStart().trimEnd()
+    var i: int = 0
+    var j: int = self.length
+    while i < j and __str_byte_is_ascii_whitespace(__cstr_byte_at(self.storage, i)) {
+      i += 1
+    }
+    while j > i and __str_byte_is_ascii_whitespace(__cstr_byte_at(self.storage, j - 1)) {
+      j -= 1
+    }
+    return str.copyOf(__cstr_offset(self.storage, i), j - i)
   }
   // One code unit at index (same as self[index]; slice form matches operator []).
   func charAt(index: int) -> str? {
@@ -1597,6 +1643,10 @@ export class str impl Iterable<str> {
     return self + unit.repeat(width - n)
   }
   func operator ==(rhs: str) -> bool {
+    if __str_rt_is_native() {
+      return self.length == rhs.length
+        and __lesma_rt_bytes_equal(self.storage, rhs.storage, self.length) != 0 as uint8
+    }
     return self.length == rhs.length
       and memcmp(self.storage, rhs.storage, self.length) == 0 as int32
   }
@@ -1637,6 +1687,13 @@ export class str impl Iterable<str> {
   // Strict parsing: surrounding whitespace is allowed, anything else that is not part of the
   // number gives null (toInt / toFloat return 0 instead).
   func parseInt() -> int? {
+    if __str_rt_is_native() {
+      var value: int = 0
+      if __lesma_rt_parse_int(self.storage, self.length, &value) == 0 as uint8 {
+        return null
+      }
+      return value
+    }
     let t = self.trim()
     let n = t.length
     var i: int = 0
@@ -1655,9 +1712,18 @@ export class str impl Iterable<str> {
       }
       i += 1
     }
-    return atoll(t.storage)
+    // Not atoll, which need not clamp a number that is out of range.
+    var end: int = 0
+    return strtoll(t.storage, &end, 10 as int32)
   }
   func parseFloat() -> float? {
+    if __str_rt_is_native() {
+      var number: float = 0.0
+      if __lesma_rt_parse_float(self.storage, self.length, &number) == 0 as uint8 {
+        return null
+      }
+      return number
+    }
     let t = self.trim()
     if t.length == 0 {
       return null

@@ -1,5 +1,7 @@
 #include "LesmaRuntime.h"
 
+#include "LesmaAlloc.h"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -34,90 +36,170 @@ namespace {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
-// 2-digit lookup table for fast integer-to-decimal conversion (~3 ns vs snprintf ~80 ns).
-alignas(64) constexpr char DIGIT_PAIRS[201] =
-    "0001020304050607080910111213141516171819"
-    "2021222324252627282930313233343536373839"
-    "4041424344454647484950515253545556575859"
-    "6061626364656667686970717273747576777879"
-    "8081828384858687888990919293949596979899";
+constexpr uint64_t POWERS_OF_10[20] = {1ULL,
+                                       10ULL,
+                                       100ULL,
+                                       1000ULL,
+                                       10000ULL,
+                                       100000ULL,
+                                       1000000ULL,
+                                       10000000ULL,
+                                       100000000ULL,
+                                       1000000000ULL,
+                                       10000000000ULL,
+                                       100000000000ULL,
+                                       1000000000000ULL,
+                                       10000000000000ULL,
+                                       100000000000000ULL,
+                                       1000000000000000ULL,
+                                       10000000000000000ULL,
+                                       100000000000000000ULL,
+                                       1000000000000000000ULL,
+                                       10000000000000000000ULL};
+
+// How many decimal digits `value` has (1 for 0).
+inline auto countDigits(uint64_t value) noexcept -> unsigned {
+  // 1233 / 4096 is log10(2), from below: the guess is right or one too small.
+  const auto bits = 64U - static_cast<unsigned>(__builtin_clzll(value | 1U));
+  const unsigned guess = (bits * 1233U) >> 12U;
+  return guess + (value >= POWERS_OF_10[guess] ? 1U : 0U) + (value == 0U ? 1U : 0U);
+}
+
+inline auto readU64Unaligned(const char* p) noexcept -> uint64_t {
+  uint64_t v = 0;
+  std::memcpy(&v, p, sizeof(v));
+  return v;
+}
+
+inline auto readU32Unaligned(const char* p) noexcept -> uint32_t {
+  uint32_t v = 0;
+  std::memcpy(&v, p, sizeof(v));
+  return v;
+}
+
+// memcpy and memcmp == 0 for what most strings are, a few bytes: two loads that may overlap
+// instead of a call into the C library.
+inline void copyBytes(char* out, const char* in, size_t n) noexcept {
+  if (n >= 8U) {
+    if (n > 32U) {
+      std::memcpy(out, in, n);
+      return;
+    }
+    if (n >= 16U) {
+      char head[16];
+      char tail[16];
+      std::memcpy(head, in, 16U);
+      std::memcpy(tail, in + n - 16U, 16U);
+      std::memcpy(out, head, 16U);
+      std::memcpy(out + n - 16U, tail, 16U);
+      return;
+    }
+    const uint64_t head = readU64Unaligned(in);
+    const uint64_t tail = readU64Unaligned(in + n - 8U);
+    std::memcpy(out, &head, 8U);
+    std::memcpy(out + n - 8U, &tail, 8U);
+  } else if (n >= 4U) {
+    const uint32_t head = readU32Unaligned(in);
+    const uint32_t tail = readU32Unaligned(in + n - 4U);
+    std::memcpy(out, &head, 4U);
+    std::memcpy(out + n - 4U, &tail, 4U);
+  } else if (n > 0U) {
+    const char middle = in[n >> 1U];
+    const char last = in[n - 1U];
+    out[0] = in[0];
+    out[n >> 1U] = middle;
+    out[n - 1U] = last;
+  }
+}
+
+inline auto equalBytes(const char* a, const char* b, size_t n) noexcept -> bool {
+  if (a == b) {
+    return true;
+  }
+  if (n >= 8U) {
+    if (n > 16U) {
+      return readU64Unaligned(a) == readU64Unaligned(b) && std::memcmp(a, b, n) == 0;
+    }
+    return ((readU64Unaligned(a) ^ readU64Unaligned(b)) |
+            (readU64Unaligned(a + n - 8U) ^ readU64Unaligned(b + n - 8U))) == 0U;
+  }
+  if (n >= 4U) {
+    return ((readU32Unaligned(a) ^ readU32Unaligned(b)) |
+            (readU32Unaligned(a + n - 4U) ^ readU32Unaligned(b + n - 4U))) == 0U;
+  }
+  return n == 0U || (a[0] == b[0] && a[n >> 1U] == b[n >> 1U] && a[n - 1U] == b[n - 1U]);
+}
+
+// The eight digits of a number below 10^8, one per byte, the first in the lowest byte.
+inline auto eightDigits(uint32_t value) noexcept -> uint64_t {
+  // Halved three times, each half in a lane of its own: 4 + 4 digits, 2 + 2 + 2 + 2, then eight.
+  const uint64_t high4 = value / 10000U;
+  uint64_t lanes = high4 | ((value - high4 * 10000U) << 32U);
+  const uint64_t high2 = ((lanes * 10486U) >> 20U) & 0x0000007F0000007FULL;
+  lanes = high2 | ((lanes - high2 * 100U) << 16U);
+  const uint64_t high1 = ((lanes * 103U) >> 10U) & 0x000F000F000F000FULL;
+  lanes = high1 | ((lanes - high1 * 10U) << 8U);
+  return lanes | 0x3030303030303030ULL;
+}
+
+inline void writeWord(char* out, uint64_t bytes) noexcept {
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  bytes = __builtin_bswap64(bytes);
+#endif
+  std::memcpy(out, &bytes, 8U);
+}
+
+// Writes the `count` digits of `value` (countDigits) at `out`. The length is known, so they go
+// straight to their place, eight at a time, without a branch on how many the first few are.
+inline void writeDigits(char* out, uint64_t value, unsigned count) noexcept {
+  if (count < 8U) {
+    char first[8];
+    writeWord(first, eightDigits(static_cast<uint32_t>(value)) >> ((8U - count) * 8U));
+    copyBytes(out, first, count);
+    return;
+  }
+  uint64_t low = 0U;
+  uint64_t middle = 0U;
+  if (count > 8U) {
+    const uint64_t rest = value / 100000000ULL;
+    low = eightDigits(static_cast<uint32_t>(value - rest * 100000000ULL));
+    value = rest;
+    if (count > 16U) {
+      const uint64_t top = value / 100000000ULL;
+      middle = eightDigits(static_cast<uint32_t>(value - top * 100000000ULL));
+      value = top;
+    }
+  }
+  // The first 1 to 8 digits; the bytes written after them are written again.
+  writeWord(out, eightDigits(static_cast<uint32_t>(value)) >> ((7U - (count - 1U) % 8U) * 8U));
+  if (count > 16U) {
+    writeWord(out + count - 16U, middle);
+  }
+  if (count > 8U) {
+    writeWord(out + count - 8U, low);
+  }
+}
 
 inline auto formatU64(char* buf, uint64_t value) noexcept -> int64_t {
-  char tmp[24];
-  char* p = tmp + sizeof(tmp);
-  while (value >= 100U) {
-    const uint64_t q = value / 100U;
-    const uint64_t r = (value - q * 100U) * 2U;
-    value = q;
-    p -= 2;
-    p[0] = DIGIT_PAIRS[r];
-    p[1] = DIGIT_PAIRS[r + 1U];
-  }
-  if (value >= 10U) {
-    const uint64_t r = value * 2U;
-    p -= 2;
-    p[0] = DIGIT_PAIRS[r];
-    p[1] = DIGIT_PAIRS[r + 1U];
-  } else {
-    *--p = static_cast<char>('0' + value);
-  }
-  const int64_t len = static_cast<int64_t>((tmp + sizeof(tmp)) - p);
-  std::memcpy(buf, p, static_cast<size_t>(len));
-  return len;
+  const unsigned count = countDigits(value);
+  writeDigits(buf, value, count);
+  return static_cast<int64_t>(count);
 }
 
-// Fast 64-byte slab/freelist pool for small inline `str` objects (len <= 23 bytes).
-// Single-threaded fast path uses 2-instruction non-atomic bump/freelist (~3 ns alloc, ~1.5 ns free);
-// once `thread.spawn` invokes `__lesma_rt_enable_mt()`, new allocations fall back to malloc and
-// frees of pre-existing slab strings push atomically onto a lock-free freelist.
-constexpr size_t STR_SLAB_SLOT_BYTES = 64U;
-constexpr size_t STR_SLAB_MAX_INLINE_LEN =
-    STR_SLAB_SLOT_BYTES - sizeof(LesmaArcHeader) - sizeof(LesmaStrPayload) - 1U; // 23 bytes
-constexpr size_t STR_SLAB_SLOTS_PER_CHUNK = 1024U; // 64 KiB per chunk
+using lesma::rt::slabAlloc;
+using lesma::rt::__lesma_slab_capacity;
+using lesma::rt::slabFree;
+using lesma::rt::__lesma_slab_realloc;
 
-struct StrSlabChunk {
-  StrSlabChunk* next;
-  // Padding so slot 0 starts at offset 64 (64-byte aligned within the chunk).
-  char pad[STR_SLAB_SLOT_BYTES - sizeof(StrSlabChunk*)];
-  char slots[STR_SLAB_SLOTS_PER_CHUNK * STR_SLAB_SLOT_BYTES];
-};
-
-std::atomic<uint8_t> g_rt_mt{0U};
-StrSlabChunk* g_slab_chunks = nullptr;
-char* g_slab_bump = nullptr;
-char* g_slab_end = nullptr;
-void* g_slab_free_head = nullptr;
-std::atomic<void*> g_slab_mt_free_head{nullptr};
-
-extern "C" void __lesma_rt_str_destroy_slab(void* payload) noexcept {
-  char* raw = static_cast<char*>(payload) - sizeof(LesmaArcHeader);
-  if (__builtin_expect(g_rt_mt.load(std::memory_order_relaxed) == 0U, 1)) {
-    *reinterpret_cast<void**>(raw) = g_slab_free_head;
-    g_slab_free_head = raw;
-  } else {
-    void* head = g_slab_mt_free_head.load(std::memory_order_relaxed);
-    do {
-      *reinterpret_cast<void**>(raw) = head;
-    } while (!g_slab_mt_free_head.compare_exchange_weak(
-        head, raw, std::memory_order_release, std::memory_order_relaxed));
-  }
-}
-
-extern "C" void __lesma_rt_str_destroy_heap(void* payload) noexcept {
-  char* raw = static_cast<char*>(payload) - sizeof(LesmaArcHeader);
-  std::free(raw);
+extern "C" void __lesma_rt_str_destroy(void* payload) noexcept {
+  slabFree(static_cast<char*>(payload) - sizeof(LesmaArcHeader));
 }
 
 // A runtime string whose bytes `__lesma_rt_str_append_in_place` moved out of its block into a
 // buffer of their own: that buffer goes too.
-extern "C" void __lesma_rt_str_destroy_heap_ext(void* payload) noexcept {
-  std::free(static_cast<LesmaStrPayload*>(payload)->storage);
-  __lesma_rt_str_destroy_heap(payload);
-}
-
-extern "C" void __lesma_rt_str_destroy_slab_ext(void* payload) noexcept {
-  std::free(static_cast<LesmaStrPayload*>(payload)->storage);
-  __lesma_rt_str_destroy_slab(payload);
+extern "C" void __lesma_rt_str_destroy_ext(void* payload) noexcept {
+  slabFree(static_cast<LesmaStrPayload*>(payload)->storage);
+  __lesma_rt_str_destroy(payload);
 }
 
 // The text of a float as Lesma writes it, into `out` (32 bytes): the shortest digits that read
@@ -190,52 +272,14 @@ inline auto floatText(char* out, T x) noexcept -> int64_t {
   return at - out;
 }
 
-// The bytes malloc really gave a block (its size class), or 0 when the C library cannot say.
-inline auto allocatedBytes(void* block) noexcept -> size_t {
-#if defined(__APPLE__)
-  return malloc_size(block);
-#elif defined(__linux__)
-  return malloc_usable_size(block);
-#else
-  (void)block;
-  return 0U;
-#endif
-}
-
-inline auto allocSmallStrSlab() noexcept -> char* {
-  if (void* slot = g_slab_free_head; slot != nullptr) {
-    g_slab_free_head = *reinterpret_cast<void**>(slot);
-    return static_cast<char*>(slot);
-  }
-  if (__builtin_expect(g_slab_bump < g_slab_end, 1)) {
-    char* slot = g_slab_bump;
-    g_slab_bump += STR_SLAB_SLOT_BYTES;
-    return slot;
-  }
-  auto* chunk = static_cast<StrSlabChunk*>(std::malloc(sizeof(StrSlabChunk)));
-  chunk->next = g_slab_chunks;
-  g_slab_chunks = chunk;
-  g_slab_bump = chunk->slots + STR_SLAB_SLOT_BYTES;
-  g_slab_end = chunk->slots + sizeof(chunk->slots);
-  return chunk->slots;
-}
-
 inline auto allocInlineStr(int64_t len, void* destroyFn, char*& outBytes) noexcept
     -> LesmaStrPayload* {
   const size_t n = len > 0 ? static_cast<size_t>(len) : 0U;
-  char* raw = nullptr;
-  void (*resolvedDestroy)(void*) = reinterpret_cast<void (*)(void*)>(destroyFn);
-  if (destroyFn == nullptr && n <= STR_SLAB_MAX_INLINE_LEN &&
-      __builtin_expect(g_rt_mt.load(std::memory_order_relaxed) == 0U, 1)) {
-    raw = allocSmallStrSlab();
-    resolvedDestroy = &__lesma_rt_str_destroy_slab;
-  } else {
-    const size_t total = sizeof(LesmaArcHeader) + sizeof(LesmaStrPayload) + n + 1U;
-    raw = static_cast<char*>(std::malloc(total));
-    if (resolvedDestroy == nullptr) {
-      resolvedDestroy = &__lesma_rt_str_destroy_heap;
-    }
-  }
+  auto* raw = static_cast<char*>(
+      slabAlloc(sizeof(LesmaArcHeader) + sizeof(LesmaStrPayload) + n + 1U));
+  void (*resolvedDestroy)(void*) = destroyFn == nullptr
+                                       ? &__lesma_rt_str_destroy
+                                       : reinterpret_cast<void (*)(void*)>(destroyFn);
   auto* hdr = reinterpret_cast<LesmaArcHeader*>(raw);
   hdr->refCount = 1;
   hdr->destroyFn = resolvedDestroy;
@@ -295,83 +339,201 @@ inline auto isAsciiWs(uint8_t b) noexcept -> bool {
   return b == 32U || (b >= 9U && b <= 13U);
 }
 
-// Stable LSD radix sort on uint64_t keys with automatic skipping of constant bytes.
-inline void radixSortU64(uint64_t* data, size_t n) noexcept {
-  if (n < 2U) {
-    return;
-  }
-  if (n <= 32U) {
-    // Stable insertion sort for tiny arrays.
-    for (size_t i = 1U; i < n; ++i) {
-      const uint64_t key = data[i];
-      size_t j = i;
-      while (j > 0U && data[j - 1U] > key) {
-        data[j] = data[j - 1U];
-        --j;
-      }
-      data[j] = key;
+inline void insertionSortU64(uint64_t* data, size_t n) noexcept {
+  for (size_t i = 1U; i < n; ++i) {
+    const uint64_t key = data[i];
+    size_t j = i;
+    while (j > 0U && data[j - 1U] > key) {
+      data[j] = data[j - 1U];
+      --j;
     }
-    return;
+    data[j] = key;
   }
+}
 
-  // Single heap allocation for histograms + scratch buffer (avoids >4 KiB stack frame / chkstk).
-  constexpr size_t HIST_SLOTS = 8U * 256U;
-  auto* scratchMem =
-      static_cast<uint64_t*>(std::malloc((n + HIST_SLOTS + 256U) * sizeof(uint64_t)));
-  if (scratchMem == nullptr) {
-    return;
-  }
-  auto* counts = reinterpret_cast<size_t (*)[256]>(scratchMem);
-  auto* offsets = reinterpret_cast<size_t*>(scratchMem + HIST_SLOTS);
-  uint64_t* scratch = scratchMem + HIST_SLOTS + 256U;
-  std::memset(counts, 0, HIST_SLOTS * sizeof(size_t));
-  bool alreadySorted = true;
-  uint64_t prev = data[0];
+// One counting-sort pass of `src` into `dst` by the byte at `shift`. False, having moved
+// nothing, when all keys have the same byte there.
+inline auto radixPass(const uint64_t* src, uint64_t* dst, size_t n, unsigned shift) noexcept
+    -> bool {
+  uint32_t offsets[256] = {};
   for (size_t i = 0U; i < n; ++i) {
-    const uint64_t v = data[i];
-    if (v < prev) {
-      alreadySorted = false;
-    }
-    prev = v;
-    counts[0][v & 0xFFU]++;
-    counts[1][(v >> 8U) & 0xFFU]++;
-    counts[2][(v >> 16U) & 0xFFU]++;
-    counts[3][(v >> 24U) & 0xFFU]++;
-    counts[4][(v >> 32U) & 0xFFU]++;
-    counts[5][(v >> 40U) & 0xFFU]++;
-    counts[6][(v >> 48U) & 0xFFU]++;
-    counts[7][(v >> 56U) & 0xFFU]++;
+    ++offsets[(src[i] >> shift) & 0xFFU];
   }
-  if (alreadySorted) {
-    std::free(scratchMem);
-    return;
+  if (offsets[(src[0] >> shift) & 0xFFU] == n) {
+    return false;
   }
+  uint32_t sum = 0U;
+  for (uint32_t& offset : offsets) {
+    const uint32_t count = offset;
+    offset = sum;
+    sum += count;
+  }
+  for (size_t i = 0U; i < n; ++i) {
+    const uint64_t key = src[i];
+    dst[offsets[(key >> shift) & 0xFFU]++] = key;
+  }
+  return true;
+}
 
+// Sorts keys by their bytes from the one at `from` up to bit `bits`, least significant first.
+inline void radixSortBytes(uint64_t* data, uint64_t* scratch, size_t n, unsigned from,
+                           unsigned bits) noexcept {
   uint64_t* src = data;
   uint64_t* dst = scratch;
-  for (unsigned pass = 0U; pass < 8U; ++pass) {
-    const unsigned shift = pass * 8U;
-    const uint8_t sampleByte = static_cast<uint8_t>((src[0] >> shift) & 0xFFU);
-    if (counts[pass][sampleByte] == n) {
-      continue; // All keys share this byte: skip entire pass!
+  for (unsigned shift = from; shift < bits; shift += 8U) {
+    if (radixPass(src, dst, n, shift)) {
+      uint64_t* const swap = src;
+      src = dst;
+      dst = swap;
     }
-    size_t sum = 0U;
-    for (size_t b = 0U; b < 256U; ++b) {
-      offsets[b] = sum;
-      sum += counts[pass][b];
-    }
-    for (size_t i = 0U; i < n; ++i) {
-      const uint64_t v = src[i];
-      dst[offsets[(v >> shift) & 0xFFU]++] = v;
-    }
-    uint64_t* tmp = src;
-    src = dst;
-    dst = tmp;
   }
   if (src != data) {
     std::memcpy(data, src, n * sizeof(uint64_t));
   }
-  std::free(scratchMem);
+}
+
+// In place, for more keys than the counters of radixPass count or than there is memory to copy.
+inline void radixSortHuge(uint64_t* data, size_t n) noexcept {
+  std::qsort(data, n, sizeof(uint64_t), [](const void* a, const void* b) -> int {
+    const uint64_t x = *static_cast<const uint64_t*>(a);
+    const uint64_t y = *static_cast<const uint64_t*>(b);
+    return static_cast<int>(x > y) - static_cast<int>(x < y);
+  });
+}
+
+// Ascending. Only the bits in which the keys differ are looked at, and of those first only as
+// many as tell n random keys apart: a radix sort by them leaves hardly any pair out of order,
+// which an insertion sort puts right in one run through. Keys that crowd together (few top bits
+// tell them apart) use up its budget, and are sorted by the rest of their bits as well.
+inline void radixSortU64(uint64_t* data, size_t n) noexcept {
+  if (n <= 32U) {
+    insertionSortU64(data, n);
+    return;
+  }
+  bool ascending = true;
+  bool descending = true;
+  uint64_t differing = 0U;
+  for (size_t i = 1U; i < n; ++i) {
+    ascending = ascending && data[i - 1U] <= data[i];
+    descending = descending && data[i - 1U] >= data[i];
+    if (!ascending && !descending) {
+      break;
+    }
+  }
+  if (ascending) {
+    return;
+  }
+  if (descending) {
+    for (size_t i = 0U, j = n - 1U; i < j; ++i, --j) {
+      const uint64_t swap = data[i];
+      data[i] = data[j];
+      data[j] = swap;
+    }
+    return;
+  }
+  const uint64_t first = data[0];
+  for (size_t i = 0U; i < n; ++i) {
+    differing |= data[i] ^ first;
+  }
+  if (n >= (uint64_t{1} << 32U)) {
+    return radixSortHuge(data, n);
+  }
+  auto* scratch = static_cast<uint64_t*>(std::malloc(n * sizeof(uint64_t)));
+  if (scratch == nullptr) {
+    return radixSortHuge(data, n);
+  }
+  const auto bits = 64U - static_cast<unsigned>(__builtin_clzll(differing));
+  const auto wanted = 64U - static_cast<unsigned>(__builtin_clzll(n)) + 3U;
+  const unsigned topBits = ((wanted + 7U) / 8U) * 8U;
+  if (topBits + 8U >= bits) {
+    radixSortBytes(data, scratch, n, 0U, bits);
+    std::free(scratch);
+    return;
+  }
+  radixSortBytes(data, scratch, n, bits - topBits, bits);
+  size_t budget = n * 2U;
+  for (size_t i = 1U; i < n; ++i) {
+    const uint64_t key = data[i];
+    size_t j = i;
+    while (j > 0U && data[j - 1U] > key) {
+      data[j] = data[j - 1U];
+      --j;
+    }
+    data[j] = key;
+    if (i - j > budget) {
+      radixSortBytes(data, scratch, n, 0U, bits);
+      break;
+    }
+    budget -= i - j;
+  }
+  std::free(scratch);
+}
+
+// Eight ASCII digits, the first in the lowest byte, as their value (Lemire): false when one is not
+// a digit. Combined pairwise, with three multiplications.
+inline auto eightDigitValue(uint64_t& word) noexcept -> bool {
+  if (((word & 0xF0F0F0F0F0F0F0F0ULL) |
+       (((word + 0x0606060606060606ULL) & 0xF0F0F0F0F0F0F0F0ULL) >> 4U)) != 0x3333333333333333ULL) {
+    return false;
+  }
+  word -= 0x3030303030303030ULL;
+  word = word * 10U + (word >> 8U);
+  word = (((word & 0x000000FF000000FFULL) * 0x000F424000000064ULL) +
+          (((word >> 16U) & 0x000000FF000000FFULL) * 0x0000271000000001ULL)) >>
+         32U;
+  return true;
+}
+
+// --- Sorting strings ---
+// Each string goes with the eight bytes that follow what all of them start with, as a number that
+// orders like the bytes do: most comparisons are of two numbers side by side in memory, and only
+// equal ones look at the strings.
+struct StrSortItem {
+  uint64_t key;
+  LesmaStrPayload* str;
+};
+
+inline auto strSortKey(const LesmaStrPayload* s, size_t skip) noexcept -> uint64_t {
+  const auto length = static_cast<size_t>(s->length);
+  uint64_t word = 0U;
+  if (length >= skip + 8U) {
+    std::memcpy(&word, s->storage + skip, 8U);
+  } else {
+    std::memcpy(&word, s->storage + skip, length - skip);
+  }
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  word = __builtin_bswap64(word);
+#endif
+  return word;
+}
+
+inline auto strSortLess(const StrSortItem& a, const StrSortItem& b, size_t skip) noexcept -> bool {
+  if (__builtin_expect(a.key != b.key, 1)) {
+    return a.key < b.key;
+  }
+  // The bytes the key padded with zeros may be real ones: compare from where the key starts.
+  const auto aLen = static_cast<size_t>(a.str->length) - skip;
+  const auto bLen = static_cast<size_t>(b.str->length) - skip;
+  const int order =
+      std::memcmp(a.str->storage + skip, b.str->storage + skip, aLen < bLen ? aLen : bLen);
+  return order != 0 ? order < 0 : aLen < bLen;
+}
+
+// How many bytes the strings all start with.
+inline auto commonPrefix(LesmaStrPayload* const* strs, size_t n) noexcept -> size_t {
+  const char* const first = strs[0]->storage;
+  auto common = static_cast<size_t>(strs[0]->length);
+  for (size_t i = 1U; i < n && common > 0U; ++i) {
+    const auto length = static_cast<size_t>(strs[i]->length);
+    common = length < common ? length : common;
+    const char* const bytes = strs[i]->storage;
+    size_t at = 0U;
+    while (at < common && bytes[at] == first[at]) {
+      ++at;
+    }
+    common = at;
+  }
+  return common;
 }
 
 // --- Hash kernels on the CPU's own instructions -------------------------------------------
@@ -745,7 +907,16 @@ thread_local ErrorState errorState = {};
 
 extern "C" {
 
-auto __lesma_rt_error_slot() noexcept -> void* { return static_cast<void*>(errorState.slot); }
+void* __lesma_rt_only_error_slot[2] = {};
+
+auto __lesma_rt_error_slot() noexcept -> void* {
+  // Every call that may throw is followed by a look at the slot, and finding a thread's own
+  // variables takes a call of its own: until there are threads there is one slot.
+  if (__builtin_expect(lesma::rt::__lesma_slab_mt.load(std::memory_order_relaxed) == 0U, 1)) {
+    return static_cast<void*>(__lesma_rt_only_error_slot);
+  }
+  return static_cast<void*>(errorState.slot);
+}
 
 auto __lesma_rt_error_trace_push(const char* location) noexcept -> void {
   // The first entries are where the error began, which is what a report needs most.
@@ -771,7 +942,7 @@ auto __lesma_rt_error_trace_print() noexcept -> void {
 }
 
 auto __lesma_rt_enable_mt() noexcept -> void {
-  g_rt_mt.store(1U, std::memory_order_release);
+  lesma::rt::__lesma_slab_enable_threads();
 }
 
 auto __lesma_rt_u64_to_chars(char* buf, uint64_t value) noexcept -> int64_t {
@@ -792,7 +963,7 @@ auto __lesma_rt_str_new(const char* bytes, int64_t len, void* destroyFn) noexcep
   char* outBytes = nullptr;
   LesmaStrPayload* s = allocInlineStr(len, destroyFn, outBytes);
   if (len > 0 && bytes != nullptr) {
-    std::memcpy(outBytes, bytes, static_cast<size_t>(len));
+    copyBytes(outBytes, bytes, static_cast<size_t>(len));
   }
   return s;
 }
@@ -804,10 +975,10 @@ auto __lesma_rt_str_concat2(const char* a, int64_t aLen, const char* b, int64_t 
   char* outBytes = nullptr;
   LesmaStrPayload* s = allocInlineStr(nA + nB, destroyFn, outBytes);
   if (nA > 0) {
-    std::memcpy(outBytes, a, static_cast<size_t>(nA));
+    copyBytes(outBytes, a, static_cast<size_t>(nA));
   }
   if (nB > 0) {
-    std::memcpy(outBytes + nA, b, static_cast<size_t>(nB));
+    copyBytes(outBytes + nA, b, static_cast<size_t>(nB));
   }
   return s;
 }
@@ -826,21 +997,17 @@ auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> 
   auto* hdr = reinterpret_cast<LesmaArcHeader*>(raw);
   const size_t needed = FIXED + aLen + bLen + 1U;
   const bool inlineBytes = old->storage == raw + FIXED;
-  const bool heap = hdr->destroyFn == &__lesma_rt_str_destroy_heap;
-  const bool slab = hdr->destroyFn == &__lesma_rt_str_destroy_slab;
-  if (inlineBytes && (heap || (slab && needed <= STR_SLAB_SLOT_BYTES))) {
+  if (inlineBytes && hdr->destroyFn == &__lesma_rt_str_destroy) {
     // `s + s` and `s + s.slice(...)`-like operands may point into the block that moves.
     const char* b = rhs->storage;
     const bool inside = b >= old->storage && b <= old->storage + aLen;
     const size_t bOffset = inside ? static_cast<size_t>(b - old->storage) : 0U;
-    if (heap) {
-      const size_t capacity = allocatedBytes(raw);
-      if (needed > capacity) {
-        const size_t grown = capacity * 2U;
-        raw = static_cast<char*>(std::realloc(raw, needed > grown ? needed : grown));
-        old = reinterpret_cast<LesmaStrPayload*>(raw + sizeof(LesmaArcHeader));
-        old->storage = raw + FIXED;
-      }
+    const size_t capacity = __lesma_slab_capacity(raw);
+    if (needed > capacity) {
+      const size_t grown = capacity * 2U;
+      raw = static_cast<char*>(__lesma_slab_realloc(raw, needed > grown ? needed : grown));
+      old = reinterpret_cast<LesmaStrPayload*>(raw + sizeof(LesmaArcHeader));
+      old->storage = raw + FIXED;
     }
     if (inside) {
       b = old->storage + bOffset;
@@ -854,10 +1021,10 @@ auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> 
   }
   // Any other string (a literal's, one with separate storage): its text moves to a block of the
   // runtime's, which later appends grow, and the old string is destroyed (its count is 1).
-  raw = static_cast<char*>(std::malloc(needed));
+  raw = static_cast<char*>(slabAlloc(needed));
   auto* fresh = reinterpret_cast<LesmaArcHeader*>(raw);
   fresh->refCount = 1;
-  fresh->destroyFn = &__lesma_rt_str_destroy_heap;
+  fresh->destroyFn = &__lesma_rt_str_destroy;
   auto* out = reinterpret_cast<LesmaStrPayload*>(raw + sizeof(LesmaArcHeader));
   out->vtable = old->vtable;
   out->storage = raw + FIXED;
@@ -873,12 +1040,13 @@ auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> 
   return out;
 }
 
-auto __lesma_rt_str_append_in_place(void* str, const void* rhsStr) noexcept -> int32_t {
-  // `s += t` and `s.append(t)`: when `s`'s place holds the only reference (count 1), nobody else
-  // can see the string change, so `t` is appended to it where it is and 1 is returned; else 0,
-  // and the caller stores `s + t` instead. The object never moves (the place keeps pointing at
-  // it): bytes that sit in the object's block move once to a buffer of their own, which later
-  // appends grow geometrically, so a string built piece by piece costs linear time.
+__attribute__((noinline)) static auto appendBytesSlow(void* str, const char* bytes,
+                                                      int64_t length) noexcept -> int32_t {
+  // `s += t`: when `s`'s place holds the only reference (count 1), nobody else can see the
+  // string change, so the bytes are appended to it where it is and 1 is returned; else 0, and
+  // the caller stores `s + t` instead. The object never moves (the place keeps pointing at it):
+  // bytes that sit in the object's block move once to a buffer of their own, which later appends
+  // grow geometrically, so a string built piece by piece costs linear time.
   // tools/wasm/kernels.c is the same for WebAssembly.
   char* raw = static_cast<char*>(str) - sizeof(LesmaArcHeader);
   auto* hdr = reinterpret_cast<LesmaArcHeader*>(raw);
@@ -886,55 +1054,81 @@ auto __lesma_rt_str_append_in_place(void* str, const void* rhsStr) noexcept -> i
     return 0;
   }
   auto* s = static_cast<LesmaStrPayload*>(str);
-  const auto* rhs = static_cast<const LesmaStrPayload*>(rhsStr);
   const size_t aLen = s->length > 0 ? static_cast<size_t>(s->length) : 0U;
-  const size_t bLen = rhs->length > 0 ? static_cast<size_t>(rhs->length) : 0U;
+  const size_t bLen = length > 0 ? static_cast<size_t>(length) : 0U;
   if (bLen == 0U) {
     return 1;
   }
   const size_t needed = aLen + bLen + 1U;
   constexpr size_t FIXED = sizeof(LesmaArcHeader) + sizeof(LesmaStrPayload);
-  char* const inlineBytes = raw + FIXED;
-  // `s += s`, `s += s.slice(...)`: the appended bytes may be this string's own.
-  const char* b = rhs->storage;
-  const bool inside = b >= s->storage && b <= s->storage + aLen;
-  const size_t bOffset = inside ? static_cast<size_t>(b - s->storage) : 0U;
-  if (s->storage == inlineBytes) {
-    const bool heap = hdr->destroyFn == &__lesma_rt_str_destroy_heap;
-    if (!heap || allocatedBytes(raw) < FIXED + needed) {
-      // The bytes leave the block (which stays, holding the object): to a buffer later appends
-      // grow, which the string's destroy function frees from now on.
-      size_t capacity = needed * 2U;
-      capacity = capacity < 64U ? 64U : capacity;
-      char* buffer = static_cast<char*>(std::malloc(capacity));
-      std::memcpy(buffer, s->storage, aLen);
-      if (inside) {
-        b = buffer + bOffset;
-      }
-      s->storage = buffer;
-      if (heap) {
-        hdr->destroyFn = &__lesma_rt_str_destroy_heap_ext;
-      } else if (hdr->destroyFn == &__lesma_rt_str_destroy_slab) {
-        hdr->destroyFn = &__lesma_rt_str_destroy_slab_ext;
-      }
-      // Otherwise the class's own destroy function (a string `--arc-debug` counts), which
-      // frees bytes that are not in the block.
+  // A runtime string whose bytes left its block keeps their buffer's capacity where they were:
+  // the smallest block has room for it.
+  size_t* const kept = reinterpret_cast<size_t*>(raw + FIXED);
+  const bool ownBuffer = hdr->destroyFn == &__lesma_rt_str_destroy_ext;
+  if (__builtin_expect(!ownBuffer || needed > *kept, 0)) {
+    const bool inlineBytes = s->storage == raw + FIXED;
+    size_t capacity = ownBuffer ? *kept : __lesma_slab_capacity(inlineBytes ? raw : s->storage);
+    if (inlineBytes) {
+      capacity = capacity > FIXED ? capacity - FIXED : 0U;
     }
-  } else {
-    // A buffer of the string's own.
-    const size_t capacity = allocatedBytes(s->storage);
-    if (needed > capacity) {
-      const size_t grown = capacity * 2U;
-      s->storage = static_cast<char*>(std::realloc(s->storage, needed > grown ? needed : grown));
+    const bool runtimeOwned = hdr->destroyFn == &__lesma_rt_str_destroy;
+    if (needed > capacity || (inlineBytes && !runtimeOwned)) {
+      // `s += s`, `s += s.slice(...)`: the appended bytes may be this string's own.
+      const bool inside = bytes >= s->storage && bytes <= s->storage + aLen;
+      const size_t offset = inside ? static_cast<size_t>(bytes - s->storage) : 0U;
+      size_t grown = needed > capacity * 2U ? needed : capacity * 2U;
+      if (inlineBytes) {
+        grown = needed * 2U < 64U ? 64U : needed * 2U;
+        auto* buffer = static_cast<char*>(slabAlloc(grown));
+        std::memcpy(buffer, s->storage, aLen);
+        s->storage = buffer;
+        // Otherwise the class's own destroy function (a string `--arc-debug` counts), which
+        // frees bytes that are not in the block.
+        if (runtimeOwned) {
+          hdr->destroyFn = &__lesma_rt_str_destroy_ext;
+          *kept = grown;
+        }
+      } else {
+        s->storage = static_cast<char*>(__lesma_slab_realloc(s->storage, grown));
+        if (ownBuffer) {
+          *kept = grown;
+        }
+      }
       if (inside) {
-        b = s->storage + bOffset;
+        bytes = s->storage + offset;
       }
     }
   }
-  std::memcpy(s->storage + aLen, b, bLen);
+  char* const at = s->storage + aLen;
+  copyBytes(at, bytes, bLen);
   s->length = static_cast<int64_t>(aLen + bLen);
-  s->storage[aLen + bLen] = '\0';
+  at[bLen] = '\0';
   return 1;
+}
+
+auto __lesma_rt_str_append_bytes(void* str, const char* bytes, int64_t length) noexcept -> int32_t {
+  // The usual case, on its own: a few bytes onto a string that has a buffer with room for them.
+  const auto* hdr = reinterpret_cast<LesmaArcHeader*>(static_cast<char*>(str) -
+                                                      sizeof(LesmaArcHeader));
+  auto* s = static_cast<LesmaStrPayload*>(str);
+  if (__atomic_load_n(&hdr->refCount, __ATOMIC_RELAXED) == 1 &&
+      hdr->destroyFn == &__lesma_rt_str_destroy_ext && static_cast<uint64_t>(length) <= 32U) {
+    const auto n = static_cast<size_t>(length);
+    const auto at = static_cast<size_t>(s->length);
+    if (at + n + 1U <= *reinterpret_cast<const size_t*>(s + 1)) {
+      char* const end = s->storage + at;
+      copyBytes(end, bytes, n);
+      end[n] = '\0';
+      s->length = static_cast<int64_t>(at + n);
+      return 1;
+    }
+  }
+  return appendBytesSlow(str, bytes, length);
+}
+
+auto __lesma_rt_str_append_in_place(void* str, const void* rhsStr) noexcept -> int32_t {
+  const auto* rhs = static_cast<const LesmaStrPayload*>(rhsStr);
+  return __lesma_rt_str_append_bytes(str, rhs->storage, rhs->length);
 }
 
 auto __lesma_rt_hash_blocks(int64_t kind, void* state, const void* constants, const char* data,
@@ -997,23 +1191,37 @@ auto __lesma_rt_float32_text(char* out, double x) noexcept -> void {
   floatText(out, static_cast<float>(x));
 }
 
+auto __lesma_rt_str_from_u64(uint64_t value, void* destroyFn) noexcept -> void* {
+  const unsigned count = countDigits(value);
+  char* out = nullptr;
+  LesmaStrPayload* s = allocInlineStr(static_cast<int64_t>(count), destroyFn, out);
+  writeDigits(out, value, count);
+  return s;
+}
+
 auto __lesma_rt_str_from_i64(int64_t value, void* destroyFn) noexcept -> void* {
-  char tmp[32];
-  const int64_t len = __lesma_rt_i64_to_chars(tmp, value);
-  return __lesma_rt_str_new(tmp, len, destroyFn);
+  return __lesma_rt_str_lit_i64(nullptr, 0, value, destroyFn);
 }
 
 auto __lesma_rt_str_lit_i64(const char* lit, int64_t litLen, int64_t value,
                             void* destroyFn) noexcept -> void* {
-  char numBuf[32];
-  const int64_t numLen = __lesma_rt_i64_to_chars(numBuf, value);
+  const bool negative = value < 0;
+  // Unsigned negation is right for INT64_MIN too.
+  const uint64_t magnitude =
+      negative ? uint64_t{0} - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
+  const unsigned count = countDigits(magnitude);
   const int64_t nLit = litLen > 0 ? litLen : 0;
-  char* outBytes = nullptr;
-  LesmaStrPayload* s = allocInlineStr(nLit + numLen, destroyFn, outBytes);
+  char* out = nullptr;
+  LesmaStrPayload* s =
+      allocInlineStr(nLit + (negative ? 1 : 0) + static_cast<int64_t>(count), destroyFn, out);
   if (nLit > 0) {
-    std::memcpy(outBytes, lit, static_cast<size_t>(nLit));
+    copyBytes(out, lit, static_cast<size_t>(nLit));
+    out += nLit;
   }
-  std::memcpy(outBytes + nLit, numBuf, static_cast<size_t>(numLen));
+  if (negative) {
+    *out++ = '-';
+  }
+  writeDigits(out, magnitude, count);
   return s;
 }
 
@@ -1033,13 +1241,13 @@ auto __lesma_rt_str_join(const void* const* strPtrs, int64_t count, const char* 
   char* dst = outBytes;
   for (int64_t i = 0; i < count; ++i) {
     if (i > 0 && sLen > 0) {
-      std::memcpy(dst, sep, static_cast<size_t>(sLen));
+      copyBytes(dst, sep, static_cast<size_t>(sLen));
       dst += sLen;
     }
     const auto* piece = static_cast<const LesmaStrPayload*>(strPtrs[i]);
     const int64_t pLen = piece->length;
     if (pLen > 0) {
-      std::memcpy(dst, piece->storage, static_cast<size_t>(pLen));
+      copyBytes(dst, piece->storage, static_cast<size_t>(pLen));
       dst += pLen;
     }
   }
@@ -1135,7 +1343,7 @@ auto __lesma_rt_str_split_into_buf(const char* hay, int64_t hayLen, const char* 
     if (count == 0) {
       return 0;
     }
-    auto** arr = static_cast<void**>(std::malloc(static_cast<size_t>(count) * sizeof(void*)));
+    auto** arr = static_cast<void**>(slabAlloc(static_cast<size_t>(count) * sizeof(void*)));
     for (int64_t k = 0; k < count; ++k) {
       arr[k] = __lesma_rt_str_new(hay + k, 1, strDestroyFn);
     }
@@ -1148,7 +1356,7 @@ auto __lesma_rt_str_split_into_buf(const char* hay, int64_t hayLen, const char* 
   // Pass 1: exact piece count via Highway SIMD (zero reallocations!).
   const int64_t seps = __lesma_rt_str_count(hay, hayLen, sep, sepLen);
   const int64_t count = seps + 1;
-  auto** arr = static_cast<void**>(std::malloc(static_cast<size_t>(count) * sizeof(void*)));
+  auto** arr = static_cast<void**>(slabAlloc(static_cast<size_t>(count) * sizeof(void*)));
   int64_t outIdx = 0;
 
   if (sepLen == 1) {
@@ -1515,6 +1723,199 @@ auto __lesma_rt_sort_f64(double* data, int64_t len) noexcept -> void {
   }
 }
 
+auto __lesma_rt_sort_int(void* data, int64_t len, int64_t bytes, uint8_t isSigned) noexcept
+    -> void {
+  if (len < 2) {
+    return;
+  }
+  const auto n = static_cast<size_t>(len);
+  if (bytes == 8) {
+    if (isSigned != 0U) {
+      __lesma_rt_sort_i64(static_cast<int64_t*>(data), len);
+    } else {
+      radixSortU64(static_cast<uint64_t*>(data), n);
+    }
+    return;
+  }
+  // Narrower integers: counted when there are few different ones, else sorted as 64-bit keys.
+  const auto width = static_cast<size_t>(bytes);
+  const uint64_t bias = isSigned != 0U ? uint64_t{1} << (width * 8U - 1U) : 0U;
+  auto* raw = static_cast<char*>(data);
+  if (width == 1U) {
+    size_t counts[256] = {};
+    for (size_t i = 0U; i < n; ++i) {
+      ++counts[static_cast<uint8_t>(raw[i]) ^ static_cast<uint8_t>(bias)];
+    }
+    char* out = raw;
+    for (unsigned value = 0U; value < 256U; ++value) {
+      std::memset(out, static_cast<int>(value ^ bias), counts[value]);
+      out += counts[value];
+    }
+    return;
+  }
+  auto* keys = static_cast<uint64_t*>(std::calloc(n, sizeof(uint64_t)));
+  for (size_t i = 0U; i < n; ++i) {
+    std::memcpy(keys + i, raw + i * width, width); // little-endian, as every native target
+    keys[i] ^= bias;
+  }
+  radixSortU64(keys, n);
+  for (size_t i = 0U; i < n; ++i) {
+    keys[i] ^= bias;
+    std::memcpy(raw + i * width, keys + i, width);
+  }
+  std::free(keys);
+}
+
+auto __lesma_rt_sort_str(void* data, int64_t len) noexcept -> void {
+  if (len < 2) {
+    return;
+  }
+  const auto n = static_cast<size_t>(len);
+  auto** strs = static_cast<LesmaStrPayload**>(data);
+  const size_t skip = commonPrefix(strs, n);
+  auto* items = static_cast<StrSortItem*>(std::malloc(2U * n * sizeof(StrSortItem)));
+  bool ascending = true;
+  for (size_t i = 0U; i < n; ++i) {
+    items[i] = {strSortKey(strs[i], skip), strs[i]};
+    ascending = ascending && (i == 0U || !strSortLess(items[i], items[i - 1U], skip));
+  }
+  if (ascending) {
+    std::free(items);
+    return;
+  }
+  // A stable merge sort, bottom-up from runs an insertion sort makes.
+  constexpr size_t RUN = 8U;
+  for (size_t lo = 0U; lo < n; lo += RUN) {
+    const size_t hi = lo + RUN < n ? lo + RUN : n;
+    for (size_t i = lo + 1U; i < hi; ++i) {
+      const StrSortItem item = items[i];
+      size_t j = i;
+      while (j > lo && strSortLess(item, items[j - 1U], skip)) {
+        items[j] = items[j - 1U];
+        --j;
+      }
+      items[j] = item;
+    }
+  }
+  StrSortItem* src = items;
+  StrSortItem* dst = items + n;
+  for (size_t width = RUN; width < n; width *= 2U) {
+    for (size_t lo = 0U; lo < n; lo += 2U * width) {
+      const size_t mid = lo + width < n ? lo + width : n;
+      const size_t hi = mid + width < n ? mid + width : n;
+      size_t i = lo;
+      size_t j = mid;
+      size_t k = lo;
+      if (mid < hi && strSortLess(src[mid], src[mid - 1U], skip)) {
+        while (i < mid && j < hi) {
+          // Which side is next is a coin toss: selected, not branched on.
+          const bool right = strSortLess(src[j], src[i], skip);
+          dst[k++] = *(right ? src + j : src + i);
+          j += right ? 1U : 0U;
+          i += right ? 0U : 1U;
+        }
+      }
+      std::memcpy(dst + k, src + i, (mid - i) * sizeof(StrSortItem));
+      k += mid - i;
+      std::memcpy(dst + k, src + j, (hi - j) * sizeof(StrSortItem));
+    }
+    StrSortItem* const swap = src;
+    src = dst;
+    dst = swap;
+  }
+  for (size_t i = 0U; i < n; ++i) {
+    strs[i] = src[i].str;
+  }
+  std::free(items);
+}
+
+// --- Numbers from text ---
+
+auto __lesma_rt_parse_int(const char* s, int64_t len, int64_t* out) noexcept -> uint8_t {
+  // Whitespace around, a sign, digits; out of range is clamped, as strtoll does.
+  const char* p = s;
+  const char* end = s + (len > 0 ? len : 0);
+  while (p < end && isAsciiWs(static_cast<uint8_t>(*p))) {
+    ++p;
+  }
+  while (end > p && isAsciiWs(static_cast<uint8_t>(end[-1]))) {
+    --end;
+  }
+  const bool negative = p < end && *p == '-';
+  if (p < end && (*p == '-' || *p == '+')) {
+    ++p;
+  }
+  if (p == end) {
+    return 0U;
+  }
+  uint64_t value = 0U;
+  bool tooBig = false;
+  while (end - p >= 8) {
+    uint64_t word = readU64Unaligned(p);
+    if (!eightDigitValue(word)) {
+      return 0U;
+    }
+    tooBig = tooBig || __builtin_mul_overflow(value, uint64_t{100000000}, &value) ||
+             __builtin_add_overflow(value, word, &value);
+    p += 8;
+  }
+  if (p < end) {
+    // The last few, as eight digits that start with zeros.
+    const auto left = static_cast<unsigned>(end - p);
+    uint64_t word = 0U;
+    if ((reinterpret_cast<uintptr_t>(p) & 0xFFFU) <= 0xFF8U) {
+      word = readU64Unaligned(p); // past the text perhaps, but not past its page of memory
+    } else {
+      std::memcpy(&word, p, left);
+    }
+    word = (word << ((8U - left) * 8U)) | (0x3030303030303030ULL >> (left * 8U));
+    if (!eightDigitValue(word)) {
+      return 0U;
+    }
+    tooBig = tooBig || __builtin_mul_overflow(value, POWERS_OF_10[left], &value) ||
+             __builtin_add_overflow(value, word, &value);
+  }
+  constexpr uint64_t MAX = 0x7FFFFFFFFFFFFFFFULL;
+  if (negative) {
+    *out = tooBig || value > MAX ? std::numeric_limits<int64_t>::min()
+                                 : -static_cast<int64_t>(value);
+  } else {
+    *out = tooBig || value > MAX ? std::numeric_limits<int64_t>::max()
+                                 : static_cast<int64_t>(value);
+  }
+  return 1U;
+}
+
+auto __lesma_rt_parse_float(const char* s, int64_t len, double* out) noexcept -> uint8_t {
+  // strtod's values: fast_float reads what is decimal and in range, the C library the rest
+  // (hexadecimal, a leading '+', infinities, what overflows). `s` ends with a 0 byte.
+  const char* p = s;
+  const char* end = s + (len > 0 ? len : 0);
+  while (p < end && isAsciiWs(static_cast<uint8_t>(*p))) {
+    ++p;
+  }
+  while (end > p && isAsciiWs(static_cast<uint8_t>(end[-1]))) {
+    --end;
+  }
+  if (p == end) {
+    return 0U;
+  }
+  double value = 0.0;
+  const auto parsed = fast_float::from_chars(p, end, value);
+  const auto last = static_cast<uint8_t>(end[-1]);
+  if (parsed.ec == std::errc() && parsed.ptr == end && (last == '.' || (last >= '0' && last <= '9'))) {
+    *out = value;
+    return 1U;
+  }
+  char* stopped = nullptr;
+  value = std::strtod(p, &stopped);
+  if (stopped != end) {
+    return 0U;
+  }
+  *out = value;
+  return 1U;
+}
+
 // --- Fast 64-bit word string hash & Google Highway SIMD SwissTable kernels ---
 // Control byte encoding (Abseil SwissTable / Rust hashbrown):
 //   0x80      = EMPTY
@@ -1532,18 +1933,6 @@ inline auto swissIntHash(uint64_t x) noexcept -> uint64_t {
 inline auto wyMix(uint64_t a, uint64_t b) noexcept -> uint64_t {
   const __uint128_t prod = static_cast<__uint128_t>(a) * static_cast<__uint128_t>(b);
   return static_cast<uint64_t>(prod) ^ static_cast<uint64_t>(prod >> 64U);
-}
-
-inline auto readU64Unaligned(const char* p) noexcept -> uint64_t {
-  uint64_t v = 0;
-  std::memcpy(&v, p, sizeof(v));
-  return v;
-}
-
-inline auto readU32Unaligned(const char* p) noexcept -> uint32_t {
-  uint32_t v = 0;
-  std::memcpy(&v, p, sizeof(v));
-  return v;
 }
 
 inline auto hashBytesFast(const char* data, int64_t len) noexcept -> uint64_t {
@@ -1580,11 +1969,26 @@ inline auto hashBytesFast(const char* data, int64_t len) noexcept -> uint64_t {
   return wyMix(S1 ^ static_cast<uint64_t>(n), wyMix(a ^ S2, b ^ seed));
 }
 
-inline auto swissMask16(const hn::FixedTag<uint8_t, 16>& d,
-                        hn::Mask<hn::FixedTag<uint8_t, 16>> m) noexcept -> uint32_t {
+// The lanes of `group` that hold `byte`: one bit per lane, 1 << SWISS_LANE_SHIFT apart.
+#if defined(__aarch64__)
+constexpr unsigned SWISS_LANE_SHIFT = 2U;
+inline auto swissMatch(const uint8_t* group, uint8_t byte) noexcept -> uint64_t {
+  // NEON has no movemask; narrowing 16-bit lanes by 4 bits leaves 4 bits per byte.
+  const uint8x16_t equal = vceqq_u8(vld1q_u8(group), vdupq_n_u8(byte));
+  return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(equal), 4)), 0) &
+         0x8888888888888888ULL;
+}
+#else
+constexpr unsigned SWISS_LANE_SHIFT = 0U;
+inline auto swissMatch(const uint8_t* group, uint8_t byte) noexcept -> uint64_t {
+  const hn::FixedTag<uint8_t, 16> d;
   uint8_t bits[2] = {0, 0};
-  (void) hn::StoreMaskBits(d, m, bits);
-  return static_cast<uint32_t>(bits[0]) | (static_cast<uint32_t>(bits[1]) << 8U);
+  (void) hn::StoreMaskBits(d, hn::Eq(hn::LoadU(d, group), hn::Set(d, byte)), bits);
+  return static_cast<uint64_t>(bits[0]) | (static_cast<uint64_t>(bits[1]) << 8U);
+}
+#endif
+inline auto swissLane(uint64_t matches) noexcept -> int64_t {
+  return static_cast<int64_t>(static_cast<unsigned>(__builtin_ctzll(matches)) >> SWISS_LANE_SHIFT);
 }
 
 inline void swissSetCtrlMirror(uint8_t* ctrl, int64_t slotMask, int64_t pos, uint8_t h2) noexcept {
@@ -1594,16 +1998,12 @@ inline void swissSetCtrlMirror(uint8_t* ctrl, int64_t slotMask, int64_t pos, uin
 
 inline void swissInsertUnique(uint8_t* ctrl, int32_t* slots, int64_t slotMask, uint64_t hash,
                               int32_t entryIdx) noexcept {
-  const hn::FixedTag<uint8_t, 16> d;
-  const auto vEmpty = hn::Set(d, SWISS_EMPTY);
   const uint8_t h2 = static_cast<uint8_t>((hash >> 57U) & 0x7FU);
   int64_t pos = static_cast<int64_t>(hash) & slotMask;
   int64_t step = 0;
   for (;;) {
-    const auto v = hn::LoadU(d, ctrl + pos);
-    const intptr_t emptyLane = hn::FindFirstTrue(d, hn::Eq(v, vEmpty));
-    if (emptyLane >= 0) {
-      const int64_t slot = (pos + static_cast<int64_t>(emptyLane)) & slotMask;
+    if (const uint64_t empty = swissMatch(ctrl + pos, SWISS_EMPTY); empty != 0U) {
+      const int64_t slot = (pos + swissLane(empty)) & slotMask;
       swissSetCtrlMirror(ctrl, slotMask, slot, h2);
       slots[slot] = entryIdx;
       return;
@@ -1617,19 +2017,23 @@ inline void swissResetBuffers(LesmaBufferPayload* ctrlBuf, LesmaBufferPayload* s
                               int64_t cap) noexcept {
   const size_t ctrlBytes = static_cast<size_t>(cap + SWISS_GROUP_WIDTH);
   if (ctrlBuf->capacity < static_cast<int64_t>(ctrlBytes)) {
-    std::free(ctrlBuf->data);
-    ctrlBuf->data = std::malloc(ctrlBytes);
+    slabFree(ctrlBuf->data);
+    ctrlBuf->data = slabAlloc(ctrlBytes);
     ctrlBuf->capacity = static_cast<int64_t>(ctrlBytes);
   }
   ctrlBuf->length = static_cast<int64_t>(ctrlBytes);
   std::memset(ctrlBuf->data, SWISS_EMPTY, ctrlBytes);
 
   if (slotsBuf->capacity < cap) {
-    std::free(slotsBuf->data);
-    slotsBuf->data = std::malloc(static_cast<size_t>(cap) * sizeof(int32_t));
+    slabFree(slotsBuf->data);
+    slotsBuf->data = slabAlloc(static_cast<size_t>(cap) * sizeof(int32_t));
     slotsBuf->capacity = cap;
   }
   slotsBuf->length = cap;
+}
+
+auto __lesma_rt_bytes_equal(const char* a, const char* b, int64_t len) noexcept -> uint8_t {
+  return equalBytes(a, b, static_cast<size_t>(len)) ? 1U : 0U;
 }
 
 auto __lesma_rt_hash_bytes(const char* data, int64_t len) noexcept -> int64_t {
@@ -1649,31 +2053,23 @@ auto __lesma_rt_swiss_find_str(const uint8_t* ctrl, const int32_t* slots,
   const int64_t needleLen = needle->length;
   const uint64_t hash = hashBytesFast(needleData, needleLen);
   const uint8_t h2 = static_cast<uint8_t>((hash >> 57U) & 0x7FU);
-  const hn::FixedTag<uint8_t, 16> d;
-  const auto vH2 = hn::Set(d, h2);
-  const auto vEmpty = hn::Set(d, SWISS_EMPTY);
   int64_t pos = static_cast<int64_t>(hash) & slotMask;
   int64_t step = 0;
   for (;;) {
-    const auto v = hn::LoadU(d, ctrl + pos);
-    uint32_t matchMask = swissMask16(d, hn::Eq(v, vH2));
-    while (matchMask != 0U) {
-      const unsigned bit = static_cast<unsigned>(__builtin_ctz(matchMask));
-      const int64_t slot = (pos + static_cast<int64_t>(bit)) & slotMask;
-      const int32_t entry = slots[slot];
+    uint64_t matches = swissMatch(ctrl + pos, h2);
+    while (matches != 0U) {
+      const int32_t entry = slots[(pos + swissLane(matches)) & slotMask];
       const auto* cand = static_cast<const LesmaStrPayload*>(keyStrs[entry]);
       if (cand->length == needleLen &&
-          (needleLen == 0 ||
-           std::memcmp(cand->storage, needleData, static_cast<size_t>(needleLen)) == 0)) {
+          equalBytes(cand->storage, needleData, static_cast<size_t>(needleLen))) {
         return static_cast<int64_t>(entry);
       }
-      matchMask &= matchMask - 1U;
+      matches &= matches - 1U;
     }
-    const intptr_t emptyLane = hn::FindFirstTrue(d, hn::Eq(v, vEmpty));
-    if (__builtin_expect(emptyLane >= 0, 1)) {
-      const int64_t emptySlot = (pos + static_cast<int64_t>(emptyLane)) & slotMask;
-      const int64_t encoded = (emptySlot << 7) | static_cast<int64_t>(h2);
-      return -(encoded + 1);
+    if (const uint64_t empty = swissMatch(ctrl + pos, SWISS_EMPTY);
+        __builtin_expect(static_cast<int64_t>(empty != 0U), 1) != 0) {
+      const int64_t emptySlot = (pos + swissLane(empty)) & slotMask;
+      return -(((emptySlot << 7) | static_cast<int64_t>(h2)) + 1);
     }
     step += SWISS_GROUP_WIDTH;
     pos = (pos + step) & slotMask;

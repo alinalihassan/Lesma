@@ -1,0 +1,91 @@
+// Objects, strings and lists made on one thread and freed on another, threads that come and go,
+// and blocks of every small size.
+import thread
+
+class Link {
+  let value: int
+  let next: Link?
+}
+
+func chain(length: int) -> Link? {
+  var head: Link? = null
+  for i in range(length) {
+    head = Link(i, head)
+  }
+  return head
+}
+
+func sum(head: Link?) -> int {
+  var total = 0
+  var at = head
+  while true {
+    let link = at
+    if link is null {
+      break
+    }
+    total += link.value
+    at = link.next
+  }
+  return total
+}
+
+func churn(seed: int) -> int {
+  var kept: list<str> = []
+  var total = 0
+  for i in range(3000) {
+    let size = (i * 7 + seed) % 700
+    kept.push("x".repeat(size))
+    if kept.len() > 40 {
+      total += (kept.removeAt(i * 13 % 40) ?? "").len()
+    }
+  }
+  for text in kept {
+    total += text.len()
+  }
+  return total
+}
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print("failed: ${what}")
+    exit(1)
+  }
+}
+
+let before = chain(2000)
+
+for round in range(4) {
+  let made = thread.Channel<list<str>>()
+  let maker = thread.spawn(func() {
+        for i in range(200) {
+          var batch: list<str> = []
+          for k in range(20) {
+            batch.push("batch ${i} item ${k}")
+          }
+          made.send(batch)
+        }
+        made.close()
+      })
+  var items = 0
+  while true {
+    let batch = made.recv()
+    if batch is null {
+      break
+    }
+    for text in batch {
+      if text.startsWith("batch") {
+        items += 1
+      }
+    }
+  }
+  maker.join()
+  check(items == 4000, "items ${items}")
+
+  var tasks: list<thread.Task<int>> = []
+  for i in range(8) {
+    tasks.push(thread.spawn(func() => churn(i) + sum(chain(1000)) + sum(before)))
+  }
+  for i in range(8) {
+    check(tasks[i].join() == churn(i) + 499500 + 1999000, "task ${i}")
+  }
+}

@@ -1,0 +1,171 @@
+// Every way `sort` works, against a sort that cannot be wrong: selection by `<`.
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print("failed: ${what}")
+    exit(1)
+  }
+}
+
+func isSorted<T>(items: list<T>) -> bool {
+  for i in range(1, items.len()) {
+    if items[i] < items[i - 1] {
+      return false
+    }
+  }
+  return true
+}
+
+func slow(items: list<str>) -> list<str> {
+  var left = items.copy()
+  var out: list<str> = []
+  while left.len() > 0 {
+    var best = 0
+    for i in range(left.len()) {
+      if left[i] < left[best] {
+        best = i
+      }
+    }
+    out.push(left.removeAt(best) ?? "")
+  }
+  return out
+}
+
+func mix(seed: uint64) -> uint64 {
+  var x = seed * 0x9e3779b97f4a7c15
+  x = (x ^ x >> 30) * 0xbf58476d1ce4e5b9
+  x = (x ^ x >> 27) * 0x94d049bb133111eb
+  return x ^ x >> 31
+}
+
+class Entry {
+  let key: int
+  let order: int
+
+  func operator <(other: Entry) -> bool {
+    return self.key < other.key
+  }
+}
+
+for n in [0, 1, 2, 7, 8, 9, 31, 32, 33, 100, 255, 1000, 5000] {
+  var wide: list<uint64> = []
+  var crowded: list<uint64> = []
+  var signed: list<int> = []
+  var small: list<int8> = []
+  var half: list<uint16> = []
+  var word: list<int32> = []
+  var real: list<float> = []
+  var total: uint64 = 0
+  for i in range(n) {
+    let x = mix(i as uint64)
+    wide.push(x)
+    // Few bits differ at the top, many at the bottom.
+    crowded.push(x >> 60 << 60 | x & 0xffff)
+    signed.push(x as int)
+    small.push(x as int8)
+    half.push(x as uint16)
+    word.push(x as int32)
+    real.push(((x >> 12) as float) - 1.0e15)
+    total += x
+  }
+  for values in [wide, crowded] {
+    var sum: uint64 = 0
+    for v in values {
+      sum += v
+    }
+    values.sort()
+    check(isSorted(values), "uint64 ${n}")
+    for v in values {
+      sum -= v
+    }
+    check(sum == 0, "uint64 elements ${n}")
+    values.sort()
+    check(isSorted(values), "sorted again ${n}")
+    values.reverse()
+    values.sort()
+    check(isSorted(values), "reversed ${n}")
+  }
+  signed.sort()
+  small.sort()
+  half.sort()
+  word.sort()
+  real.sort()
+  check(isSorted(signed) and isSorted(small) and isSorted(half), "narrow ints ${n}")
+  check(isSorted(word) and isSorted(real), "int32 and float ${n}")
+
+  var entries: list<Entry> = []
+  for i in range(n) {
+    entries.push(Entry((mix(i as uint64) % 10) as int, i))
+  }
+  let byLess = entries.sorted(func(a: Entry, b: Entry) => a.key > b.key)
+  entries.sort()
+  for i in range(1, n) {
+    let a = entries[i - 1]
+    let b = entries[i]
+    check(a.key < b.key or a.key == b.key and a.order < b.order, "stable ${n}")
+    let c = byLess[i - 1]
+    let d = byLess[i]
+    check(c.key > d.key or c.key == d.key and c.order < d.order, "stable by less ${n}")
+  }
+}
+
+let pieces = ["a", "b", "ab", "é"]
+
+for shape in range(4) {
+  var texts: list<str> = []
+  for i in range(200) {
+    let x = mix((i + shape * 1000) as uint64)
+    var text = ""
+    if shape == 1 {
+      text = "common prefix "
+    }
+    for k in range((x % 20) as int) {
+      let pick = (x >> ((k % 16 * 4) as uint64) & 3) as int
+      if shape == 3 {
+        text += chr([0, 1, 127, 255][pick])
+      } else {
+        text += pieces[pick]
+      }
+    }
+    texts.push(text)
+  }
+  if shape == 2 {
+    texts = ["", "", "a", "a\0", "a\0\0", "a", "", "abcdefgh", "abcdefgh\0", "abcdefg"]
+  }
+  let expected = slow(texts)
+  texts.sort()
+  check(texts == expected, "strings ${shape}")
+}
+
+// A comparator may look at the list being sorted, and need not make sense.
+var watched = [3, 1, 2, 9, 8, 7, 6, 5, 4, 0, 11, 10]
+watched.sort(func(a: int, b: int) => watched.len() == 12 and a < b)
+check(watched == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "reads the list")
+var silly: list<str> = []
+for i in range(50) {
+  silly.push("s${i}")
+}
+var flips = 0
+silly.sort(func(a: str, b: str) -> bool {
+      flips += 1
+      return flips % 3 == 0
+    })
+silly.sort()
+var again: list<str> = []
+for i in range(50) {
+  again.push("s${i}")
+}
+again.sort()
+check(silly == again, "no element lost")
+
+// The operations that move elements.
+var letters = ["b", "c"]
+letters.insert(0, "a")
+letters.insert(2, "x")
+letters.insert(99, "z")
+check(letters == ["a", "b", "x", "c", "z"], "insert")
+check(letters.removeAt(2) == "x" and letters.removeAt(3) == "z", "removeAt")
+letters.extend(letters)
+check(letters == ["a", "b", "c", "a", "b", "c"], "extend with itself")
+letters.reverse()
+check(letters.slice(1, -1) == ["b", "a", "c", "b"], "reverse and slice")

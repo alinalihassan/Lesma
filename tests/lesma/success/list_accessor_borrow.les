@@ -1,0 +1,115 @@
+// `list[i]` reads the element where it is, without a reference of its own: whatever the rest of
+// the expression does to the list, the element must stay alive as long as it is used.
+var alive = 0
+
+class Item {
+  let name: str
+
+  func new(name: str) {
+    self.name = name
+    alive += 1
+  }
+
+  func deinit() {
+    alive -= 1
+  }
+
+  func label() -> str {
+    shared.clear()
+    return "<${self.name}>"
+  }
+}
+
+var shared: list<Item> = []
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print("failed: ${what}")
+    exit(1)
+  }
+}
+
+func fill() {
+  shared.clear()
+  for i in range(3) {
+    shared.push(Item("item${i}"))
+  }
+}
+
+func make() -> list<Item> {
+  return [Item("made")]
+}
+
+func drop() -> str {
+  shared.clear()
+  return "!"
+}
+
+func both(item: Item, after: str) -> str {
+  return item.name + after
+}
+
+func replaceAll(item: Item) -> str {
+  shared = []
+  return item.name
+}
+
+func lastOf(items: list<Item>) -> Item {
+  return items[items.len() - 1]
+}
+
+func firstMade() -> Item {
+  return make()[0]
+}
+
+func longest(items: list<str>) -> str {
+  var best = items[0]
+  for i in range(items.len()) {
+    let item = items[i]
+    if item.len() > best.len() {
+      best = item
+    }
+  }
+  return best
+}
+
+func pick(n: int) -> str {
+  let kept = match n {
+    0 => make()[0]
+    _ => lastOf(make())
+  }
+  return kept.name
+}
+
+func run() {
+  fill()
+  check(shared[1].label() == "<item1>", "method that clears the list")
+  fill()
+  check(both(shared[2], drop()) == "item2!", "argument evaluated after")
+  fill()
+  check(shared[0].name + drop() == "item0!", "operand evaluated after")
+  fill()
+  check(replaceAll(shared[0]) == "item0", "callee drops the list")
+  fill()
+  let pair = (shared[1], drop())
+  check(pair[0].name == "item1", "tuple")
+  fill()
+  let held = shared[2]
+  shared.clear()
+  check(held.name == "item2", "local outlives the list")
+  check(make()[0].name == "made", "element of a temporary list")
+  check(firstMade().name == "made", "returned element of a temporary list")
+  check(lastOf(make()).name == "made", "last of a temporary list")
+  check(pick(0) + pick(1) == "mademade", "block value")
+  check(longest(["a", "ccc", "bb"]) == "ccc", "local reassigned from elements")
+  fill()
+  shared[0] = shared[1]
+  shared[1] = shared[2]
+  check(shared[0].name + shared[1].name == "item1item2", "element stored over another")
+  let nested = [[Item("x")], [Item("y")]]
+  check(nested[1][0].name == "y", "nested lists")
+  shared.clear()
+}
+
+run()
+check(alive == 0, "every object freed, ${alive} left")
