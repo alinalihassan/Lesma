@@ -1,0 +1,550 @@
+// Everyday code: loops over text, dicts, sorting, trees, tasks. Each row is printed as
+// "name result microseconds" (the best of five); everyday.go does the same work in Go.
+// benchmark/everyday/run.py compares compilers, and Go, row by row.
+
+import time
+from collections import PriorityQueue, Set
+from thread import Task, spawn
+
+func rnd(seed: int) -> int {
+  return seed * 1103515245 + 12345 & 0x7fffffff
+}
+let WORDS = "the quick brown fox jumps over lazy dog and runs away from big bad wolf near river bank while sun sets behind tall green hills"
+  .split(" ")
+
+func makeText(n: int) -> str {
+  var out = ""
+  var s = 42
+  for i in range(n) {
+    s = rnd(s)
+    out += WORDS[(s >> 8) % WORDS.len()]
+    if i % 12 == 11 {
+      out += "\n"
+    } else {
+      out += " "
+    }
+  }
+  return out
+}
+
+func makeCsv(n: int) -> str {
+  var out = ""
+  var s = 7
+  for i in range(n) {
+    s = rnd(s)
+    out += "${i},name${s % 1000},${s % 97},${(s >> 5) % 10000}\n"
+  }
+  return out
+}
+let TEXT = makeText(200000)
+let CSV = makeCsv(100000)
+
+func row(name: str, f: func() -> int) {
+  var best = 1 << 60
+  var r = 0
+  for i in range(5) {
+    let t = time.monotonicNanos()
+    r = f()
+    let d = time.monotonicNanos() - t
+    if d < best {
+      best = d
+    }
+  }
+  print("${name} ${r} ${best / 1000}")
+}
+
+func charLoop() -> int {
+  var n = 0
+  for c in TEXT {
+    if c == "e" or c == "o" {
+      n += 1
+    }
+  }
+  return n
+}
+
+func charIndex() -> int {
+  var words = 0
+  var i = 0
+  let t = TEXT
+  while i < t.len() {
+    while i < t.len() and (t[i] == " " or t[i] == "\n") {
+      i += 1
+    }
+    let start = i
+    while i < t.len() and t[i] != " " and t[i] != "\n" {
+      i += 1
+    }
+    if i > start {
+      words += 1
+    }
+  }
+  return words
+}
+
+func isDig() -> int {
+  var n = 0
+  for i in range(CSV.len()) {
+    if CSV[i].isDigit() {
+      n += 1
+    }
+  }
+  return n
+}
+
+func trimAll(xs: list<str>) -> int {
+  var n = 0
+  for x in xs {
+    n += x.trim().len()
+  }
+  return n
+}
+
+func replaceAll(lines: list<str>) -> int {
+  var n = 0
+  for l in lines {
+    n += l.replace("the", "THAT").len()
+  }
+  return n
+}
+
+func grep(lines: list<str>) -> int {
+  var n = 0
+  for l in lines {
+    if l.startsWith("the") or l.contains("wolf near") or l.endsWith("hills") {
+      n += 1
+    }
+  }
+  return n
+}
+
+func csvSum() -> int {
+  var t = 0
+  for line in CSV.lines() {
+    let f = line.split(",")
+    t += (f[2].parseInt() ?? 0) * (f[3].parseInt() ?? 0)
+  }
+  return t
+}
+
+func wordFreq() -> int {
+  var c: dict<str, int> = {}
+  for line in TEXT.lines() {
+    for w in line.split(" ") {
+      c[w] = c.getOr(w, 0) + 1
+    }
+  }
+  let items = c.items().sorted(func(a: (str, int), b: (str, int)) -> bool => a[1] > b[1])
+  return items[0][1]
+}
+
+class Person {
+  var name: str
+  var age: int
+
+  func new(name: str, age: int) {
+    self.name = name
+    self.age = age
+  }
+}
+
+func people(n: int) -> list<Person> {
+  var out: list<Person> = []
+  var s = 1
+  for i in range(n) {
+    s = rnd(s)
+    out.push(Person("n${s % 100000}", (s >> 4) % 100000))
+  }
+  return out
+}
+
+func sortAge(ps: list<Person>) -> int {
+  let q = ps.sorted(func(a: Person, b: Person) -> bool => a.age < b.age)
+  return q[0].age + q[1000].age
+}
+
+func sortName(ps: list<Person>) -> int {
+  let q = ps.sorted(func(a: Person, b: Person) -> bool => a.name < b.name)
+  return q[1000].name.len()
+}
+
+func matmul(n: int) -> int {
+  var a: list<list<float>> = []
+  var b: list<list<float>> = []
+  var c: list<list<float>> = []
+  for i in range(n) {
+    var x: list<float> = []
+    var y: list<float> = []
+    for j in range(n) {
+      x.push((i * j % 7) as float)
+      y.push((i + j) as float)
+    }
+    a.push(x)
+    b.push(y)
+    c.push(list<float>.filled(n, 0.0))
+  }
+  for i in range(n) {
+    for j in range(n) {
+      var s = 0.0
+      for k in range(n) {
+        s += a[i][k] * b[k][j]
+      }
+      c[i][j] = s
+    }
+  }
+  return c[n - 1][n - 2] as int
+}
+
+func sieve(n: int) -> int {
+  var p = list<bool>.filled(n + 1, true)
+  var i = 2
+  while i * i <= n {
+    if p[i] {
+      var j = i * i
+      while j <= n {
+        p[j] = false
+        j += i
+      }
+    }
+    i += 1
+  }
+  var c = 0
+  for k in range(2, n + 1) {
+    if p[k] {
+      c += 1
+    }
+  }
+  return c
+}
+
+func editDistance(a: str, b: str) -> int {
+  var dp: list<list<int>> = []
+  for i in range(a.len() + 1) {
+    dp.push(list<int>.filled(b.len() + 1, 0))
+    dp[i][0] = i
+  }
+  for j in range(b.len() + 1) {
+    dp[0][j] = j
+  }
+  for i in range(1, a.len() + 1) {
+    for j in range(1, b.len() + 1) {
+      var cost = 1
+      if a[i - 1] == b[j - 1] {
+        cost = 0
+      }
+      var m = dp[i - 1][j] + 1
+      if dp[i][j - 1] + 1 < m {
+        m = dp[i][j - 1] + 1
+      }
+      if dp[i - 1][j - 1] + cost < m {
+        m = dp[i - 1][j - 1] + cost
+      }
+      dp[i][j] = m
+    }
+  }
+  return dp[a.len()][b.len()]
+}
+
+func gridBfs(n: int) -> int {
+  var seen = Set<(int, int)>()
+  var q: list<(int, int)> = [(0, 0)]
+  seen.add((0, 0))
+  var c = 0
+  while c < q.len() {
+    let p = q[c]
+    c += 1
+    for d in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+      let x = p[0] + d[0]
+      let y = p[1] + d[1]
+      if x < 0 or y < 0 or x >= n or y >= n or (x * 7 + y * 13) % 5 == 0 {
+        continue
+      }
+      if not seen.contains((x, y)) {
+        seen.add((x, y))
+        q.push((x, y))
+      }
+    }
+  }
+  return c
+}
+
+func heap(n: int) -> int {
+  var q = PriorityQueue<int>(func(a: int, b: int) -> bool => a < b)
+  var s = 3
+  for i in range(n) {
+    s = rnd(s)
+    q.push(s)
+  }
+  var t = 0
+  for i in range(n) {
+    t = t * 31 + (q.pop() ?? 0) & 0xffffffff
+  }
+  return t
+}
+
+enum Expr {
+  Num(int)
+  Add(list<Expr>)
+  Mul(list<Expr>)
+}
+
+func build(d: int) -> Expr {
+  if d == 0 {
+    return Expr.Num(3)
+  }
+  if d % 2 == 0 {
+    return Expr.Add([build(d - 1), build(d - 1)])
+  }
+  return Expr.Mul([build(d - 1), build(d - 1)])
+}
+
+func eval(e: Expr) -> int {
+  return match e {
+    Num(n) => n
+    Add(xs) => (eval(xs[0]) + eval(xs[1])) % 1000003
+    Mul(xs) => eval(xs[0]) * eval(xs[1]) % 1000003
+  }
+}
+
+trait Shape {
+  func area() -> float
+}
+
+class Sq impl Shape {
+  var s: float
+
+  func new(s: float) {
+    self.s = s
+  }
+  func area() -> float {
+    return self.s * self.s
+  }
+}
+
+class Ci impl Shape {
+  var r: float
+
+  func new(r: float) {
+    self.r = r
+  }
+  func area() -> float {
+    return self.r * self.r * 3.0
+  }
+}
+
+func shapes(n: int) -> list<Shape> {
+  var out: list<Shape> = []
+  for i in range(n) {
+    if i % 3 == 0 {
+      out.push(Sq(i as float))
+    } else {
+      out.push(Ci(i as float))
+    }
+  }
+  return out
+}
+
+func areas(xs: list<Shape>) -> int {
+  var t = 0.0
+  for k in range(20) {
+    for s in xs {
+      t += s.area()
+    }
+  }
+  return (t / 1000000.0) as int
+}
+
+func buildText(n: int) -> int {
+  var out = ""
+  for i in range(n) {
+    out += "item ${i}: ${i * 7} of ${n}\n"
+  }
+  return out.len()
+}
+
+func buildList(n: int) -> int {
+  var parts: list<str> = []
+  for i in range(n) {
+    parts.push("k${i}=${i % 10}")
+  }
+  return "&".join(parts).len()
+}
+
+func reverseStr(s: str) -> int {
+  var out = ""
+  var i = s.len() - 1
+  while i >= 0 {
+    out += s[i]
+    i -= 1
+  }
+  return out.len() + out.byteAt(0)
+}
+
+class Node {
+  var key: int
+  var left: Node? = null
+  var right: Node? = null
+
+  func new(k: int) {
+    self.key = k
+  }
+}
+
+func bst(n: int) -> int {
+  var root = Node(1 << 30)
+  var s = 9
+  var c = 0
+  for i in range(n) {
+    s = rnd(s)
+    var cur = root
+    while true {
+      if s < cur.key {
+        let l = cur.left
+        if l is null {
+          cur.left = Node(s)
+          c += 1
+          break
+        }
+        cur = l
+      } else if s > cur.key {
+        let r = cur.right
+        if r is null {
+          cur.right = Node(s)
+          c += 1
+          break
+        }
+        cur = r
+      } else {
+        break
+      }
+    }
+  }
+  return c
+}
+
+func tasks(n: int) -> int {
+  var ts: list<Task<int>> = []
+  for i in range(n) {
+    ts.push(spawn(func() -> int => i * 2))
+  }
+  var t = 0
+  for x in ts {
+    t += x.join()
+  }
+  return t
+}
+
+func collatz(n: int) -> int {
+  var best = 0
+  var arg = 0
+  for i in range(1, n) {
+    var x = i
+    var c = 0
+    while x != 1 {
+      if x % 2 == 0 {
+        x = x / 2
+      } else {
+        x = 3 * x + 1
+      }
+      c += 1
+    }
+    if c > best {
+      best = c
+      arg = i
+    }
+  }
+  return arg
+}
+
+func intDict(n: int) -> int {
+  var d: dict<int, int> = {}
+  var s = 5
+  for i in range(n) {
+    s = rnd(s)
+    let k = s % 5000
+    d[k] = d.getOr(k, 0) + 1
+  }
+  var t = 0
+  for k in d {
+    t += k * d[k]
+  }
+  return t
+}
+
+func upper(xs: list<str>) -> int {
+  var n = 0
+  for x in xs {
+    n += x.toUpper().byteAt(0)
+  }
+  return n
+}
+
+func hof(xs: list<int>) -> int {
+  return xs
+    .map(func(x: int) -> int => x * 3)
+    .filter(func(x: int) -> bool => x % 2 == 0)
+    .reduce(func(a: int, x: int) -> int => a + x, 0)
+}
+
+func setOps(n: int) -> int {
+  var a = Set<int>()
+  var b = Set<int>()
+  for i in range(n) {
+    a.add(i * 3)
+    b.add(i * 5)
+  }
+  return a.intersection(b).len() + a.union(b).len()
+}
+
+func floats(n: int) -> int {
+  var t = 0
+  for i in range(n) {
+    t += "${i as float / 7.0}".len()
+  }
+  return t
+}
+
+row("char_loop", charLoop)
+row("char_index", charIndex)
+row("char_isdigit", isDig)
+var padded: list<str> = []
+for i in range(200000) {
+  padded.push("   item ${i}  ")
+}
+row("trim", func() -> int => trimAll(padded))
+row("upper", func() -> int => upper(padded))
+let lines = TEXT.lines()
+row("replace_lines", func() -> int => replaceAll(lines))
+row("replace_text", func() -> int => TEXT.replace("the", "THAT").len())
+row("grep_lines", func() -> int => grep(lines))
+row("csv_sum", csvSum)
+row("word_freq", wordFreq)
+let ps = people(200000)
+row("sort_by_int", func() -> int => sortAge(ps))
+row("sort_by_str", func() -> int => sortName(ps))
+row("matmul", func() -> int => matmul(300))
+row("sieve", func() -> int => sieve(5000000))
+let ea = TEXT.slice(0, 2000)
+let eb = TEXT.slice(3000, 5000)
+row("edit_distance", func() -> int => editDistance(ea, eb))
+row("grid_bfs", func() -> int => gridBfs(300))
+row("heap", func() -> int => heap(200000))
+let tree = build(18)
+row("enum_eval", func() -> int => eval(tree))
+row("enum_build", func() -> int => eval(build(16)))
+let sh = shapes(100000)
+row("trait_calls", func() -> int => areas(sh))
+row("build_text", func() -> int => buildText(300000))
+row("build_join", func() -> int => buildList(300000))
+row("reverse_str", func() -> int => reverseStr(TEXT))
+row("bst", func() -> int => bst(200000))
+row("tasks", func() -> int => tasks(100000))
+row("collatz", func() -> int => collatz(300000))
+row("int_dict", func() -> int => intDict(1000000))
+var nums: list<int> = []
+for i in range(1000000) {
+  nums.push(i)
+}
+row("hof", func() -> int => hof(nums))
+row("set_ops", func() -> int => setOps(200000))
+row("float_text", func() -> int => floats(200000))

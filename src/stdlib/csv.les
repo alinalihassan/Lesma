@@ -1,0 +1,377 @@
+// CSV (RFC 4180): rows of text fields separated by commas, a field in double quotes when it holds
+// a comma, a quote or a line break.
+//
+//   import csv
+//
+//   let people = try csv.parseTable("name,age\nAda,36\nAlan,41\n")
+//   for person in people {
+//     print("${person["name"]} is ${person["age"]}")
+//   }
+//   print(csv.encode([["a", "b, c"], ["1", "2"]]))
+
+/** Why text is not CSV, or a file could not be read or written. */
+export class CsvError impl Error, Display {
+  /** What is wrong, e.g. "a quoted field is not closed". */
+  var reason: str
+  /** The line (from 1) where the row it is in starts; 0 when it is about a file. */
+  var line: int = 0
+
+  func new(reason: str, line: int = 0) {
+    self.reason = reason
+    self.line = line
+  }
+
+  /** The reason, after the line when there is one. */
+  func message() -> str {
+    if self.line > 0 {
+      return "line ${self.line}: ${self.reason}"
+    }
+    return self.reason
+  }
+
+  func str() -> str {
+    return self.message()
+  }
+}
+
+/** One row of a `Table`: its fields, by column name or by position. */
+export class Row impl Iterable<str>, Display {
+  /** The fields, in the order of the table's columns. */
+  var fields: list<str>
+  private var positions: dict<str, int>
+
+  func new(fields: list<str>, positions: dict<str, int>) {
+    self.fields = fields
+    self.positions = positions
+  }
+
+  /** The field of the column `name`; a table without that column stops the program. */
+  func operator [](name: str) -> str {
+    return self.fields[self.positions[name]]
+  }
+
+  /** The field at `index`, from 0. */
+  overload func operator [](index: int) -> str {
+    return self.fields[index]
+  }
+
+  /** The field of the column `name`, or null when the table has no such column. */
+  func get(name: str) -> str? {
+    let at = self.positions.get(name)
+    if at is null {
+      return null
+    }
+    return self.fields[at]
+  }
+
+  /** The number of fields. */
+  func len() -> int {
+    return self.fields.len()
+  }
+
+  /** The fields by column name. */
+  func toDict() -> dict<str, str> {
+    var out: dict<str, str> = {}
+    for name, at in self.positions {
+      out[name] = self.fields[at]
+    }
+    return out
+  }
+
+  func iter() -> list_iter<str> {
+    return self.fields.iter()
+  }
+
+  func str() -> str {
+    return self.toDict().str()
+  }
+}
+
+/** Rows under named columns: what a CSV file with a header line holds. */
+export class Table impl Iterable<Row>, Display {
+  /** The rows after the header. */
+  var rows: list<Row>
+  /** The names of the columns, from the header. */
+  var columns: list<str>
+  private var positions: dict<str, int> = {}
+
+  /** An empty table with these columns. */
+  func new(columns: list<str>) {
+    self.columns = columns
+    self.rows = []
+    for i in range(columns.len()) {
+      // The first of two columns with one name is the one the name finds.
+      if not self.positions.has(columns[i]) {
+        self.positions[columns[i]] = i
+      }
+    }
+  }
+
+  /** Appends a row, which needs a field for each column. */
+  func add(fields: list<str>) throws CsvError {
+    if fields.len() != self.columns.len() {
+      throw CsvError(wrongCount(fields.len(), self.columns.len()))
+    }
+    self.rows.push(Row(fields, self.positions))
+  }
+
+  /** The number of rows, the header not counted. */
+  func len() -> int {
+    return self.rows.len()
+  }
+
+  /** The row at `index`, from 0. */
+  func operator [](index: int) -> Row {
+    return self.rows[index]
+  }
+
+  /** Every field of the column `name`, or null when there is no such column. */
+  func column(name: str) -> list<str>? {
+    let at = self.positions.get(name)
+    if at is null {
+      return null
+    }
+    let position: int = at
+    return self.rows.map(func(row: Row) -> str => row.fields[position])
+  }
+
+  func iter() -> list_iter<Row> {
+    return self.rows.iter()
+  }
+
+  /** The table as CSV text, its header first. */
+  func encode(separator: str = ",") -> str {
+    let writer = Writer(separator)
+    writer.add(self.columns)
+    for row in self.rows {
+      writer.add(row.fields)
+    }
+    return writer.text
+  }
+
+  func str() -> str {
+    return self.encode()
+  }
+}
+
+func wrongCount(found: int, wanted: int) -> str {
+  return "the header has ${wanted} fields, this row ${found}"
+}
+
+class Writer {
+  var text: str = ""
+  var separator: str
+
+  func new(separator: str) {
+    self.separator = separator
+  }
+
+  func add(row: list<str>) {
+    for i in range(row.len()) {
+      if i > 0 {
+        self.text += self.separator
+      }
+      let field = row[i]
+      if self.needsQuotes(field) or field == "" and row.len() == 1 {
+        self.text += "\""
+        self.text += field.replace("\"", "\"\"")
+        self.text += "\""
+      } else {
+        self.text += field
+      }
+    }
+    self.text += "\n"
+  }
+
+  func needsQuotes(field: str) -> bool {
+    let separator = self.separator.byteAt(0)
+    for b in field.bytes() {
+      if b == separator or b == 34 or b == 10 or b == 13 {
+        return true
+      }
+    }
+    return false
+  }
+}
+
+// Reads rows from text in memory, one at a time.
+class Reader {
+  var text: str
+  var separator: int
+  var at: int = 0
+  // The line being read, and the one the last row returned started at.
+  var line: int = 1
+  var rowLine: int = 1
+
+  func new(text: str, separator: str) {
+    self.text = text
+    self.separator = separator.byteAt(0)
+    if text.startsWith("\xEF\xBB\xBF") {
+      self.at = 3 // a UTF-8 byte order mark, which spreadsheets write
+    }
+  }
+
+  // The next row, or null after the last one. Empty lines are skipped.
+  func next() throws CsvError -> list<str>? {
+    let bytes = self.text.bytes()
+    let n = bytes.len()
+    while self.at < n and (bytes[self.at] == 10 or bytes[self.at] == 13) {
+      if bytes[self.at] == 10 {
+        self.line += 1
+      }
+      self.at += 1
+    }
+    if self.at >= n {
+      return null
+    }
+    self.rowLine = self.line
+    let separator = self.separator
+    var fields: list<str> = []
+    var newlines = 0
+    while true {
+      let start = self.at
+      if start < n and bytes[start] == 34 {
+        // "...": two quotes stand for one, and the text goes on after the last of an odd run.
+        var at = start + 1
+        var escaped = false
+        while true {
+          while at < n and bytes[at] != 34 {
+            if bytes[at] == 10 {
+              newlines += 1
+            }
+            at += 1
+          }
+          if at >= n {
+            throw CsvError("a quoted field is not closed", self.line)
+          }
+          if at + 1 < n and bytes[at + 1] == 34 {
+            escaped = true
+            at += 2
+            continue
+          }
+          break
+        }
+        let quoted = self.text.slice(start + 1, at)
+        if escaped {
+          fields.push(quoted.replace("\"\"", "\""))
+        } else {
+          fields.push(quoted)
+        }
+        at += 1
+        if at < n and bytes[at] != separator and bytes[at] != 10 and bytes[at] != 13 {
+          throw CsvError("text after the closing quote of field ${fields.len()}", self.line)
+        }
+        self.at = at
+      } else {
+        var at = start
+        while at < n and bytes[at] != separator and bytes[at] != 10 and bytes[at] != 13 {
+          at += 1
+        }
+        fields.push(self.text.slice(start, at))
+        self.at = at
+      }
+      if self.at < n and bytes[self.at] == separator {
+        self.at += 1
+        continue
+      }
+      break
+    }
+    if self.at < n and bytes[self.at] == 13 {
+      self.at += 1
+    }
+    if self.at < n and bytes[self.at] == 10 {
+      self.at += 1
+      newlines += 1
+    }
+    self.line += newlines
+    return fields
+  }
+}
+
+/**
+ * The rows of CSV text, each a list of its fields. Rows may have different lengths; empty lines are
+ * skipped. `separator` is one character: "\t" for tab-separated text, ";" for what some
+ * spreadsheets write.
+ */
+export func parse(text: str, separator: str = ",") throws CsvError -> list<list<str>> {
+  let reader = Reader(text, separator)
+  var rows: list<list<str>> = []
+  while true {
+    let row = try reader.next()
+    if row is null {
+      return rows
+    }
+    rows.push(row)
+  }
+  return rows
+}
+
+/** CSV text whose first row names the columns. Every other row needs a field for each. */
+export func parseTable(text: str, separator: str = ",") throws CsvError -> Table {
+  let reader = Reader(text, separator)
+  let header = try reader.next()
+  if header is null {
+    throw CsvError("there is no header row")
+  }
+  let wanted = header.len()
+  let table = Table(header)
+  while true {
+    let row = try reader.next()
+    if row is null {
+      return table
+    }
+    if row.len() != wanted {
+      throw CsvError(wrongCount(row.len(), wanted), reader.rowLine)
+    }
+    try table.add(row)
+  }
+  return table
+}
+
+/** The rows as CSV text, one per line; a field is quoted when it needs to be. */
+export func encode(rows: list<list<str>>, separator: str = ",") -> str {
+  let writer = Writer(separator)
+  for row in rows {
+    writer.add(row)
+  }
+  return writer.text
+}
+
+/** The table as CSV text, its header first. */
+export func encode(table: Table, separator: str = ",") -> str {
+  return table.encode(separator)
+}
+
+/** Reads and parses a CSV file. */
+export func readFile(path: str, separator: str = ",") throws CsvError -> list<list<str>> {
+  return try parse(readText(path), separator)
+}
+
+/** Reads a CSV file whose first row names the columns. */
+export func readTable(path: str, separator: str = ",") throws CsvError -> Table {
+  return try parseTable(readText(path), separator)
+}
+
+/** Writes the rows to a file as CSV. */
+export func writeFile(path: str, rows: list<list<str>>, separator: str = ",") throws CsvError {
+  try writeText(path, encode(rows, separator))
+}
+
+/** Writes a table to a file as CSV, its header first. */
+export func writeFile(path: str, table: Table, separator: str = ",") throws CsvError {
+  try writeText(path, table.encode(separator))
+}
+
+func readText(path: str) throws CsvError -> str {
+  let text = file(path).text()
+  if text is not str {
+    throw CsvError("cannot read '${path}'")
+  }
+  return text
+}
+
+func writeText(path: str, text: str) throws CsvError {
+  if not file.__tryWrite(path, text) {
+    throw CsvError("cannot write '${path}'")
+  }
+}

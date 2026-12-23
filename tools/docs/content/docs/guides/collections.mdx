@@ -220,7 +220,17 @@ print(ages.len())
 print(codes.len())
 ```
 
-Keys are usually strings or integers. Any type that has `==` works as a key; strings and integers are also hashed, so lookups in large dicts stay fast.
+Keys are usually strings or integers, but any type that has `==` works, tuples and enums included:
+
+```les
+var seats: dict<(int, str), str> = {}
+seats[(1, "A")] = "Ada"
+seats[(2, "C")] = "Alan"
+print(seats[(2, "C")])
+print(seats.has((1, "B")))
+```
+
+Numbers, strings, enums, tuples and optionals of those, and objects of a class without an `==` of its own or with `@derive(Eq)`, are hashed, so lookups in large dicts stay fast. Lists, and objects of a class with an `==` you wrote yourself, are compared with each key in turn. Do not change an object while it is a key: the dict would no longer find it.
 
 ## Reading and writing entries
 

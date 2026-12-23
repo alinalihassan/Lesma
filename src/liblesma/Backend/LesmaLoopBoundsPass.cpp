@@ -130,6 +130,75 @@ auto LesmaClearDeferredUnrollPass::run(llvm::Function& fn, llvm::FunctionAnalysi
   return llvm::PreservedAnalyses::all();
 }
 
+/// The block that every case of \p choice goes to, when it only computes a few cheap values on the
+/// way to where the default goes; null otherwise.
+static auto cheapCaseBlock(llvm::SwitchInst& choice) -> llvm::BasicBlock* {
+  constexpr unsigned MAX_CASES = 4;
+  constexpr unsigned MAX_INSTRUCTIONS = 3;
+  if (choice.getNumCases() == 0 || choice.getNumCases() > MAX_CASES) {
+    return nullptr;
+  }
+  llvm::BasicBlock* const taken = choice.case_begin()->getCaseSuccessor();
+  llvm::BasicBlock* const after = choice.getDefaultDest();
+  bool const isDetour =
+      taken != after && taken != choice.getParent() &&
+      taken->getUniquePredecessor() == choice.getParent() && taken->getSingleSuccessor() == after &&
+      !taken->hasAddressTaken() && !llvm::isa<llvm::PHINode>(taken->front()) &&
+      taken->size() <= MAX_INSTRUCTIONS + 1U;
+  bool const isCheap = isDetour && llvm::all_of(*taken, [](const llvm::Instruction& inst) {
+    return inst.isTerminator() ||
+           (!inst.mayReadOrWriteMemory() && !inst.isIntDivRem() &&
+            !llvm::isa<llvm::CallBase>(inst) && llvm::isSafeToSpeculativelyExecute(&inst));
+  });
+  bool const isOneBlock = isCheap && llvm::all_of(choice.cases(), [&](const auto& one) {
+    return one.getCaseSuccessor() == taken;
+  });
+  return isOneBlock ? taken : nullptr;
+}
+
+auto LesmaSwitchToSelectPass::run(llvm::Function& fn, llvm::FunctionAnalysisManager& fam)
+    -> llvm::PreservedAnalyses {
+  llvm::LoopInfo& li = fam.getResult<llvm::LoopAnalysis>(fn);
+  llvm::SmallVector<llvm::SwitchInst*, 4> found;
+  for (llvm::BasicBlock& block : fn) {
+    auto* choice = llvm::dyn_cast_or_null<llvm::SwitchInst>(block.getTerminatorOrNull());
+    llvm::Loop* const loop = choice != nullptr ? li.getLoopFor(&block) : nullptr;
+    if (loop != nullptr && loop->isInnermost() && cheapCaseBlock(*choice) != nullptr &&
+        loop->contains(choice->getDefaultDest())) {
+      found.push_back(choice);
+    }
+  }
+  for (llvm::SwitchInst* choice : found) {
+    llvm::BasicBlock* const block = choice->getParent();
+    llvm::BasicBlock* const taken = choice->case_begin()->getCaseSuccessor();
+    llvm::BasicBlock* const after = choice->getDefaultDest();
+    llvm::IRBuilder<> builder(choice);
+    llvm::Value* matches = nullptr;
+    for (const auto& one : choice->cases()) {
+      llvm::Value* const equal = builder.CreateICmpEQ(choice->getCondition(), one.getCaseValue());
+      matches = matches == nullptr ? equal : builder.CreateOr(matches, equal);
+    }
+    for (llvm::Instruction& inst : llvm::make_early_inc_range(*taken)) {
+      if (!inst.isTerminator()) {
+        // What held only on the way through the block (nuw, a range) no longer does.
+        inst.dropPoisonGeneratingAnnotations();
+        inst.moveBefore(choice->getIterator());
+      }
+    }
+    for (llvm::PHINode& phi : after->phis()) {
+      llvm::Value* const chosen = phi.getIncomingValueForBlock(taken);
+      llvm::Value* const other = phi.getIncomingValueForBlock(block);
+      if (chosen != other) {
+        phi.setIncomingValueForBlock(block, builder.CreateSelect(matches, chosen, other));
+      }
+    }
+    builder.CreateBr(after);
+    choice->eraseFromParent();
+    llvm::DeleteDeadBlock(taken);
+  }
+  return found.empty() ? llvm::PreservedAnalyses::all() : llvm::PreservedAnalyses::none();
+}
+
 static auto hasTbaaTagName(const llvm::Instruction* inst, llvm::StringRef tagName) -> bool {
   if (inst == nullptr) {
     return false;

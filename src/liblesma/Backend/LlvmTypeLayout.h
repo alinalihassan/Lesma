@@ -81,6 +81,18 @@ public:
   /// `__lesma_str_literal(bytes, length)`: a new `str` holding a copy of the bytes.
   /** The function a string literal calls: `(bytes, length)` to a new \p strClass. */
   [[nodiscard]] auto getOrCreateStrLiteralFn(Type* strClass) -> llvm::Function*;
+  /** The object a string literal is: static, with a count nothing brings near zero (nor to one,
+   *  so it is never changed in place). One per text in a module. */
+  [[nodiscard]] auto getOrCreateStaticStr(const std::string& text, Type* strClass)
+      -> llvm::Constant*;
+  /** The one-byte string for \p byte (an integer from 0 to 255), from the runtime's table. */
+  [[nodiscard]] auto emitStrOfByte(llvm::Value* byte, Type* strClass) -> llvm::Value*;
+  /** The count of a static object. Threads leave a count above \c STATIC_COUNT_FLOOR alone:
+   *  they would only take its cache line from each other. */
+  static constexpr std::uint64_t STATIC_COUNT = 1ULL << 62U;
+  static constexpr std::uint64_t STATIC_COUNT_FLOOR = 1ULL << 61U;
+  /** What those objects' variables are called, by which `ShippedIr` knows them. */
+  static constexpr const char* STATIC_STR_NAME = "str.lit";
   /** What the runtime is given as the destroy function of a string it builds: none, so it uses
    *  its own one-block layout (and its slab for short strings); under `--arc-debug` the class's,
    *  which counts. */
@@ -147,6 +159,9 @@ private:
   llvm::StructType* closurePairTy = nullptr;
   llvm::StructType* anyStructTy = nullptr;
   llvm::StructType* traitExistentialTy = nullptr;
+
+  /// \c getOrCreateStaticStr's objects by text.
+  std::unordered_map<std::string, llvm::Constant*> staticStrings;
 
   std::function<std::vector<llvm::Function*>(Type*)> deinitsOf;
   llvm::MDNode* tbaaRoot = nullptr;

@@ -1000,6 +1000,18 @@ auto __lesma_rt_i64_to_chars(char* buf, int64_t value) noexcept -> int64_t {
   return 1 + formatU64(buf + 1, mag);
 }
 
+#define LESMA_BYTE_STR(b)                                                                          \
+  {1LL << 62, nullptr, {nullptr, __lesma_rt_byte_strings[b].bytes, 1}, {static_cast<char>(b), 0}}
+#define LESMA_BYTE_STR4(b)                                                                         \
+  LESMA_BYTE_STR(b), LESMA_BYTE_STR((b) + 1), LESMA_BYTE_STR((b) + 2), LESMA_BYTE_STR((b) + 3)
+#define LESMA_BYTE_STR16(b)                                                                        \
+  LESMA_BYTE_STR4(b), LESMA_BYTE_STR4((b) + 4), LESMA_BYTE_STR4((b) + 8), LESMA_BYTE_STR4((b) + 12)
+#define LESMA_BYTE_STR64(b)                                                                        \
+  LESMA_BYTE_STR16(b), LESMA_BYTE_STR16((b) + 16), LESMA_BYTE_STR16((b) + 32),                     \
+      LESMA_BYTE_STR16((b) + 48)
+constinit LesmaByteStr __lesma_rt_byte_strings[256] = {
+    LESMA_BYTE_STR64(0), LESMA_BYTE_STR64(64), LESMA_BYTE_STR64(128), LESMA_BYTE_STR64(192)};
+
 auto __lesma_rt_str_new(const char* bytes, int64_t len, void* destroyFn) noexcept -> void* {
   char* outBytes = nullptr;
   LesmaStrPayload* s = allocInlineStr(len, destroyFn, outBytes);

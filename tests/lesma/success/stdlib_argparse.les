@@ -1,0 +1,141 @@
+from argparse import ArgumentError, Arguments, Command
+
+var failures = 0
+
+func check(name: str, ok: bool) {
+  if not ok {
+    print("FAILED: ${name}")
+    failures += 1
+  }
+}
+
+let app = Command("tool", "Does things.").version("1.0")
+app.argument("input", "The file to read")
+app.argument("output", "Where to write").default("out.txt")
+app.rest("more", "Other files")
+app.option("jobs", "j", "How many at once").integer().default("4")
+app.option("ratio").number()
+app.option("mode", "m", "How to run").choices(["fast", "safe"]).placeholder("mode")
+app.option("tag", "t")
+app.flag("verbose", "v", "Say more")
+app.flag("quiet", "q")
+
+func given(line: str) -> Arguments {
+  return try app
+    .parseList(line.split(" ").filter(func(s: str) => not s.isEmpty())) catch e: ArgumentError {
+    check("'${line}' failed: ${e.message()}", false)
+    Arguments()
+  }
+}
+
+func problem(command: Command, line: str) -> str {
+  try command
+    .parseList(line.split(" ").filter(func(s: str) => not s.isEmpty())) catch e: ArgumentError {
+    return "${e.command}: ${e.message()}"
+  }
+  return "accepted"
+}
+
+let plain = given("a.txt")
+check("argument", plain["input"] == "a.txt")
+check(
+  "defaults",
+  plain["output"] == "out.txt" and plain.getInt("jobs") == 4 and not plain.has("jobs"),
+)
+check(
+  "absent",
+  plain.get("mode") == null and plain.count("verbose") == 0 and plain.all("more") == [],
+)
+let full = given("-vvq a.txt --jobs=8 b.txt --ratio 0.5 c.txt -mfast -t x d.txt -t y -- -z")
+check("flags", full.count("verbose") == 2 and full.has("quiet"))
+check(
+  "options",
+  full.getInt("jobs") == 8 and full.getFloat("ratio") == 0.5 and full["mode"] == "fast",
+)
+check("repeated", full.all("tag") == ["x", "y"] and full["tag"] == "y")
+check("positions", full["output"] == "b.txt" and full.all("more") == ["c.txt", "d.txt", "-z"])
+let numbers = given("-5 --ratio -2.5 -j -1 -")
+check(
+  "negative numbers",
+  numbers["input"] == "-5" and numbers.getFloat("ratio") == -2.5 and numbers.getInt("jobs") == -1,
+)
+check("a dash", numbers["output"] == "-")
+check("empty value", given("a --tag=").all("tag") == [""] and given("a --tag=x=y")["tag"] == "x=y")
+check(
+  "last short option",
+  given("a -vj3").getInt("jobs") == 3 and given("a -vj 3").getInt("jobs") == 3,
+)
+
+check("missing", problem(app, "-v") == "tool: <input> is missing")
+check("not a number", problem(app, "a -j x") == "tool: --jobs needs a whole number, not 'x'")
+check(
+  "choices",
+  problem(app, "a -m slow") == "tool: --mode has to be one of fast, safe, not 'slow'",
+)
+check(
+  "no value",
+  problem(app, "a --jobs") == "tool: --jobs needs a value"
+    and problem(app, "a -vj") == "tool: -j needs a value",
+)
+check("flag value", problem(app, "a --quiet=yes") == "tool: --quiet takes no value")
+check(
+  "typing mistake",
+  problem(app, "a --verbsoe") == "tool: there is no option --verbsoe; did you mean --verbose?",
+)
+check(
+  "unknown",
+  problem(app, "a --zzzzzz") == "tool: there is no option --zzzzzz"
+    and problem(app, "a -x") == "tool: there is no option -x",
+)
+
+// Subcommands, which also take what the commands above them do.
+let git = Command("git")
+git.option("dir", "C").required()
+let remote = git.command("remote", "Manages remotes")
+let add = remote.command("add", "Adds one")
+add.argument("name")
+add.argument("url").optional()
+remote.command("list")
+let nested = try git.parseList(["-C", "/repo", "remote", "add", "origin"])
+check(
+  "subcommand",
+  nested.commands == ["remote", "add"] and nested["name"] == "origin" and nested.get("url") == null,
+)
+check(
+  "inherited",
+  nested["dir"] == "/repo" and (try git.parseList(["remote", "list", "-C", "x"]))["dir"] == "x",
+)
+check("no command", problem(git, "-C x remote") == "git remote: a command is missing: add, list")
+check(
+  "unknown command",
+  problem(git, "-C x remote ad y") == "git remote: there is no command ad; did you mean add?",
+)
+check("required option", problem(git, "remote list") == "git: --dir is missing")
+check(
+  "too many",
+  problem(git, "-C x remote list y") == "git remote list: 'y' is one argument too many",
+)
+
+let expected = "Does things.
+
+Usage: tool [options] <input> [output] [more...]
+
+Arguments:
+  <input>    The file to read
+  [output]   Where to write (default out.txt)
+  [more...]  Other files
+
+Options:
+  -j, --jobs <jobs>    How many at once (default 4)
+      --ratio <ratio>
+  -m, --mode <mode>    How to run (one of fast, safe)
+  -t, --tag <tag>
+  -v, --verbose        Say more
+  -q, --quiet
+  -h, --help           Show this help
+      --version        Show the version"
+check("help:\n${app.help()}", app.help() == expected)
+
+if failures > 0 {
+  exit(1)
+}

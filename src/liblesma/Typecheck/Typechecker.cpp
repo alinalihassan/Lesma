@@ -581,7 +581,8 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
         }
       }
     }
-    if ((leftTy->is(BaseType::TY_TUPLE) || rightTy->is(BaseType::TY_TUPLE)) && !hasGeneric) {
+    if (!leftTy->is(BaseType::TY_UNION) && !rightTy->is(BaseType::TY_UNION) &&
+        ((leftTy->is(BaseType::TY_TUPLE) || rightTy->is(BaseType::TY_TUPLE)) && !hasGeneric)) {
       return typecheckTupleComparison(op, leftTy, rightTy, span);
     }
     // `value == null` in generic code, checked for a type argument that has no `null`: never

@@ -1,0 +1,125 @@
+import toml
+from toml import TomlError
+
+var failures = 0
+
+func check(name: str, ok: bool) {
+  if not ok {
+    print("FAILED: ${name}")
+    failures += 1
+  }
+}
+
+// What a document is, as JSON text, or its error.
+func read(text: str) -> str {
+  let parsed = try toml.parse(text) catch e: TomlError {
+    return e.message()
+  }
+  return "${parsed}"
+}
+
+func same(name: str, text: str, expected: str) {
+  let got = read(text)
+  check("${name}: ${got}", got == expected)
+}
+
+same("empty", "", "{}")
+same("comments", "# one\na = 1 # two\n\n", "{\"a\":1}")
+same("strings", "a = \"x\\ty\\u00e9\"\nb = 'raw \\n'\n", "{\"a\":\"x\\tyé\",\"b\":\"raw \\\\n\"}")
+same(
+  "long strings",
+  "a = \"\"\"\none \\\n   two\n\"\"\"\nb = '''\n'x'\n'''",
+  "{\"a\":\"one two\\n\",\"b\":\"'x'\\n\"}",
+)
+same(
+  "integers",
+  "a = 0xFF\nb = -1_000\nc = 0b101\nd = 0o17",
+  "{\"a\":255,\"b\":-1000,\"c\":5,\"d\":15}",
+)
+same("floats", "a = 1.5\nb = 1e3\nc = -0.25", "{\"a\":1.5,\"b\":1000,\"c\":-0.25}")
+same("booleans", "a = true\nb = false", "{\"a\":true,\"b\":false}")
+same(
+  "dates",
+  "a = 1979-05-27T07:32:00Z\nb = 1979-05-27\nc = 07:32:00",
+  "{\"a\":\"1979-05-27T07:32:00Z\",\"b\":\"1979-05-27\",\"c\":\"07:32:00\"}",
+)
+same(
+  "arrays",
+  "a = [1, 2,\n  3, # last\n]\nb = [[1], ['x']]",
+  "{\"a\":[1,2,3],\"b\":[[1],[\"x\"]]}",
+)
+same("dotted keys", "a.b.c = 1\na.\"x y\" = 2", "{\"a\":{\"b\":{\"c\":1},\"x y\":2}}")
+same("tables", "[a]\nx = 1\n[a.b]\ny = 2\n[c]", "{\"a\":{\"x\":1,\"b\":{\"y\":2}},\"c\":{}}")
+same("inline tables", "p = { x = 1, y.z = 2 }", "{\"p\":{\"x\":1,\"y\":{\"z\":2}}}")
+same(
+  "table arrays",
+  "[[a]]\nx = 1\n[[a]]\nx = 2\n[a.b]\ny = 3",
+  "{\"a\":[{\"x\":1},{\"x\":2,\"b\":{\"y\":3}}]}",
+)
+
+// Mistakes say where they are.
+func fails(name: str, text: str, line: int, column: int) {
+  try toml.parse(text) catch e: TomlError {
+    check("${name}: ${e.message()} at ${e.line}:${e.column}", e.line == line and e.column == column)
+    return
+  }
+  check("${name} was accepted", false)
+}
+fails("same key twice", "a = 1\na = 2", 2, 1)
+fails("no value", "a = 1\nbc =\n", 2, 5)
+fails("not UTF-8", "a = 1\nb = \"\xFF\"", 2, 6)
+fails("overlong UTF-8", "# \xC0\x80", 1, 3)
+fails("cut UTF-8", "# \xE2\x82", 1, 3)
+fails("surrogate", "# \xED\xA0\x80", 1, 3)
+
+@derive(Json)
+class Server {
+  let host: str
+  let port: int = 80
+}
+
+@derive(Json)
+class Config {
+  let name: str
+  let debug: bool = false
+  let owner: str?
+  let servers: list<Server> = []
+}
+
+let config = try toml
+  .decode<Config>(
+    "name = \"app\"\n[[servers]]\nhost = \"a\"\n[[servers]]\nhost = \"b\"\nport = 8080\n",
+  )
+check("decoded", config.name == "app" and not config.debug and config.owner == null)
+check(
+  "decoded list",
+  config.servers.len() == 2 and config.servers[0].port == 80 and config.servers[1].port == 8080,
+)
+let wrong = try toml.decode<Config>("name = \"app\"\n[[servers]]\nport = 1\n") catch e: TomlError {
+  check("decode error: ${e.message()}", e.message().contains("servers[0].host"))
+  config
+}
+check("kept", wrong.name == "app")
+
+// Writing: plain values, then tables; what is written reads back the same.
+let written = try toml.encode(config)
+check(
+  "written: ${written}",
+  written.startsWith("name = \"app\"\ndebug = false\n") and written.contains("[[servers]]"),
+)
+check("null is left out", not written.contains("owner"))
+let again = try toml.decode<Config>(written)
+check("round trip", (try toml.encode(again)) == written)
+let odd = try toml.parse("\"a b\" = \"tab\\t quote\\\" \\u0001\"\nlist = [{ a = 1 }, 2]\nf = 2.0")
+check("odd round trip", "${try toml.parse(try toml.encode(odd))}" == "${odd}")
+
+let path = "/tmp/lesma-toml-${random(1, 1 << 40)}.toml"
+try toml.writeFile(path, config)
+check("file", (try toml.decodeFile<Config>(path)).servers[1].host == "b")
+check("file as JSON", (try toml.readFile(path))["name"].asStr() == "app")
+file(path).delete()
+check("missing file", (try? toml.readFile(path)) == null)
+
+if failures > 0 {
+  exit(1)
+}

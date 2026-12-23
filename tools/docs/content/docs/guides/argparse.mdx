@@ -1,0 +1,117 @@
+---
+title: Command-Line Arguments
+description: Declare the arguments, options and subcommands of a program, and get them parsed and checked, with --help.
+---
+
+The `argparse` module turns a program's command line into values. You say what the program takes; the module parses the arguments, checks them, and answers `--help`.
+
+## A first program
+
+```les nocheck
+import argparse
+
+let app = argparse.Command("greet", "Says hello.")
+app.argument("name", "Who to greet")
+app.option("times", "n", "How often").integer().default("1")
+app.flag("loud", "l", "Shout")
+
+let given = app.parse()
+var text = "Hello, ${given["name"]}"
+if given.has("loud") {
+  text = text.toUpper() + "!"
+}
+for _ in range(given.getInt("times")) {
+  print(text)
+}
+```
+
+`lesma run greet.les Ada --times 2 -l` prints `HELLO, ADA!` twice, and `lesma run greet.les --help` explains the program:
+
+```text
+Says hello.
+
+Usage: greet [options] <name>
+
+Arguments:
+  <name>  Who to greet
+
+Options:
+  -n, --times <times>  How often (default 1)
+  -l, --loud           Shout
+  -h, --help           Show this help
+```
+
+`app.parse()` ends the program itself when there is nothing to run: with exit code 0 after `--help`, and with exit code 2 after reporting a mistake such as `--times needs a whole number, not 'x'` on standard error.
+
+## What a command takes
+
+| Method | Adds |
+| --- | --- |
+| `argument(name, help)` | an argument given by its position; required |
+| `rest(name, help)` | every argument after those |
+| `option(name, short, help)` | `--name value`, `--name=value`, `-s value` or `-svalue` |
+| `flag(name, short, help)` | `--name` or `-s`, without a value; `-abc` gives three flags at once |
+
+`short` is one letter, or `""` for none. Each of them returns the parameter, and these methods say more about it:
+
+| Method | Effect |
+| --- | --- |
+| `default(value)` | the value when none is given; makes an argument optional |
+| `optional()`, `required()` | an argument that may be left out, an option that may not |
+| `integer()`, `number()` | the value has to be a whole number, or a number |
+| `choices(values)` | the value has to be one of the list |
+| `placeholder(name)` | what the help calls the value |
+
+A program's `version("1.2")` answers `--version`. Everything after `--` is an argument, also when it starts with a dash.
+
+## Reading the values
+
+| Method | Gives |
+| --- | --- |
+| `given[name]` | the value of a parameter that is required or has a default |
+| `getInt(name)`, `getFloat(name)` | the same as a number |
+| `get(name)` | the value, or `null` when there is none |
+| `has(name)`, `count(name)` | whether, and how often, it was given |
+| `all(name)` | every value given, for `rest` and for an option given several times |
+
+`parseList(arguments)` parses a list instead of the program's own arguments, and throws an `ArgumentError` for a mistake, which is how you test a command line:
+
+```les
+import argparse
+from argparse import ArgumentError
+
+let app = argparse.Command("pack")
+app.rest("files")
+app.option("level", "l").integer().default("6")
+app.option("exclude", "x")
+
+let given = try app.parseList(["a.txt", "-l9", "b.txt", "-x", "tmp", "-x", "log"])
+print(given.all("files"))
+print(given.getInt("level"))
+print(given.all("exclude"))
+
+try app.parseList(["--levle", "3"]) catch e: ArgumentError {
+  print(e.message())
+}
+```
+
+## Subcommands
+
+`command(name, about)` adds a subcommand, a `Command` with parameters and subcommands of its own. It also takes the options and flags of the commands above it. `commands` says which ones were named:
+
+```les
+import argparse
+
+let app = argparse.Command("todo", "Keeps a list.")
+app.flag("verbose", "v")
+app.command("add", "Adds an entry").argument("text")
+app.command("list", "Shows the entries")
+
+let given = try app.parseList(["add", "Buy milk", "-v"])
+match given.commands[0] {
+  "add" => print("adding '${given["text"]}'")
+  "list" => print("listing")
+  _ => print("something else")
+}
+print(given.has("verbose"))
+```

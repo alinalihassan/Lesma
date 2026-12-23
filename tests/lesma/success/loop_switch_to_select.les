@@ -1,0 +1,61 @@
+// Loops that only count or pick by a few values, which an optimized build turns from a switch
+// into selects before it vectorizes them.
+func vowels(text: str) -> int {
+  var n = 0
+  for c in text {
+    if c == "a" or c == "e" or c == "i" {
+      n += 1
+    }
+  }
+  return n
+}
+
+func pick(values: list<int>) -> (int, int) {
+  var last = -1
+  var sum = 0
+  for v in values {
+    if v == 3 or v == 7 {
+      last = v
+      sum += v * 2
+    }
+  }
+  return (last, sum)
+}
+
+func otherwise(values: list<int>) -> int {
+  var n = 0
+  for v in values {
+    if v != 3 and v != 7 and v != 9 {
+      n += 5
+    } else {
+      n -= 1
+    }
+  }
+  return n
+}
+
+var text = ""
+var values: list<int> = []
+var expected = 0
+for i in range(1003) {
+  text += "abcdefghij"[i % 10]
+  values.push(i % 11)
+  if i % 11 == 3 or i % 11 == 7 or i % 11 == 9 {
+    expected -= 1
+  } else {
+    expected += 5
+  }
+}
+let lastPicked, total = pick(values)
+if vowels(text) != 301 or vowels("") != 0 or vowels("e") != 1 {
+  print("vowels ${vowels(text)}")
+  exit(1)
+}
+if lastPicked != 7 or total != 91 * 20 {
+  print("pick ${lastPicked} ${total}")
+  exit(1)
+}
+if otherwise(values) != expected {
+  print("otherwise ${otherwise(values)}")
+  exit(1)
+}

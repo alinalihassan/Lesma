@@ -1378,21 +1378,28 @@ export class str impl Iterable<str> {
    * holding one 0 byte).
    */
   static func fromByte(byte: int) -> str {
-    if __str_rt_is_native() {
-      var bytes: int = byte & 255
-      return __str_rt_new(&bytes as cstr, 1)
-    }
-    var buf: cstr = malloc(2) as cstr
-    __cstr_byte_set(buf, 0, byte as uint8)
-    __cstr_byte_set(buf, 1, 0 as uint8)
-    return str(buf, 1, true)
+    return __str_of_byte(byte & 255)
   }
   // A str holding a copy of the n bytes at p (n >= 0).
   private static func copyOf(p: cstr, n: int) -> str {
+    if n == 1 {
+      return __str_of_byte(__cstr_byte_at(p, 0) as int)
+    }
     if __str_rt_is_native() {
       return __str_rt_new(p, n)
     }
     return str(__str_copy_bytes(p, n), n, true)
+  }
+  // The string that takes over `buffer`, malloc's, with `length` bytes and a 0 after them.
+  static func __adopt(buffer: cstr, length: int) -> str {
+    return str(buffer, length, true)
+  }
+  // The same text in a string nothing else holds, whose bytes may be written.
+  func __copied() -> str {
+    if __str_rt_is_native() {
+      return __str_rt_new(self.storage, self.length)
+    }
+    return str(__str_copy_bytes(self.storage, self.length), self.length, true)
   }
   // An empty string of its own (the str frees its buffer).
   private static func empty() -> str {
@@ -1409,11 +1416,27 @@ export class str impl Iterable<str> {
   func isEmpty() -> bool {
     return self.length == 0
   }
-  func operator [](index: int) -> str {
+  // What `s[i]` compiles to: the byte, which only becomes a string where one is needed.
+  @inline
+  func __byteAt(index: int) -> int {
     if index < 0 or index >= self.length {
       runtimeError("Index out of range")
     }
-    return str.copyOf(__cstr_offset(self.storage, index), 1)
+    return __cstr_byte_at(self.storage, index) as int
+  }
+  func operator [](index: int) -> str {
+    return __str_of_byte(self.__byteAt(index))
+  }
+  // This string with the first byte of `value` at `index`: what `s[i] = value` stores when
+  // something else holds the string too (`[]=` writes it in place when nothing does).
+  func __withByte(index: int, value: str) -> str {
+    if index < 0 or index >= self.length {
+      runtimeError("Index out of range")
+    }
+    if value.length == 0 {
+      return self
+    }
+    return self.slice(0, index) + value[0] + self.slice(index + 1)
   }
   func operator []=(index: int, value: str) {
     if index < 0 or index >= self.length {
@@ -2043,27 +2066,31 @@ export class file {
       fclose(fp)
       return null
     }
-    var buf: cstr = calloc(n + 1, 1) as cstr
+    var buf: cstr = malloc(n + 1) as cstr
     var got: int = fread(buf, 1, n, fp)
     fclose(fp)
     if got != n {
       free(buf)
       return null
     }
-    let result: str = str(buf, n)
-    free(buf)
-    return result
+    __cstr_byte_set(buf, n, 0 as uint8)
+    return str.__adopt(buf, n)
   }
   static func write(path: str, data: str) {
+    file.__tryWrite(path, data)
+  }
+  // Writes `data` to a file, and says whether all of it got there.
+  static func __tryWrite(path: str, data: str) -> bool {
     var fp: *int8 = fopen(path.cstr(), "wb")
     if fp == 0 {
-      return
+      return false
     }
     let n: int = data.len()
+    var complete = true
     if n > 0 {
-      fwrite(data.cstr(), 1, n, fp)
+      complete = fwrite(data.cstr(), 1, n, fp) == n
     }
-    fclose(fp)
+    return fclose(fp) == 0 and complete
   }
   static func write(path: str, src: file) {
     if path == src.path {

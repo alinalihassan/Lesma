@@ -625,6 +625,23 @@ auto Parser::deriveClassMethods(const DerivedTraits& derived, const std::string&
     }
     // `!=` is `not (a == b)` for a class that defines only `==`.
     addMethod(span, equalName, otherParameter(), "bool", TokenType::BOOL_TYPE, std::move(equal));
+    if (!fieldNames.empty()) {
+      // The same fields, hashed: `return __hash((self.a, self.b))`. What a dict calls for its keys.
+      std::vector<std::unique_ptr<Expression>> values;
+      for (const std::string& field : fieldNames) {
+        values.push_back(fieldOf(span, "self", field));
+      }
+      std::unique_ptr<Expression> hashed =
+          values.size() == 1U ? std::move(values.front())
+                              : std::make_unique<TupleLiteral>(span, std::move(values));
+      std::vector<std::unique_ptr<Expression>> arguments;
+      arguments.push_back(std::move(hashed));
+      auto call = std::make_unique<FuncCall>(
+          span, "__hash", std::vector<std::unique_ptr<TypeExpr>>{}, std::move(arguments));
+      call->markFromAsyncSyntax();
+      addMethod(span, DERIVED_HASH_NAME, {}, "int", TokenType::INT_TYPE, std::move(call));
+      methods.back()->markWrittenByDerive();
+    }
   }
 
   if (derived.display) {

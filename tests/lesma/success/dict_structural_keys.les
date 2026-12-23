@@ -1,0 +1,179 @@
+// Keys that are tuples, enums, optionals and objects are found through the index like any other
+// (a dict of them was scanned from its start for each lookup), and agree with `==`.
+from collections import Set, Deque
+
+var failures = 0
+
+func check(name: str, ok: bool) {
+  if not ok {
+    print("FAILED: ${name}")
+    failures += 1
+  }
+}
+
+enum Cell {
+  Empty
+  Number(int)
+  Label(str, (int, bool))
+}
+
+@derive(Eq)
+class Point {
+  var x: int
+  var y: int
+}
+
+@derive(Eq)
+class Named<T> {
+  var name: str
+  var value: T
+  var next: Named<T>? = null
+
+  func new(name: str, value: T) {
+    self.name = name
+    self.value = value
+  }
+}
+
+// An `==` of its own: nothing hashes alike, so keys are compared one by one.
+class Loose {
+  var n: int
+
+  func new(n: int) {
+    self.n = n
+  }
+  func operator ==(rhs: Loose) -> bool {
+    return self.n % 100 == rhs.n % 100
+  }
+}
+
+class Plain {
+  var n: int
+
+  func new(n: int) {
+    self.n = n
+  }
+}
+
+let size = 60
+
+// Tuples, in both orders.
+var grid: dict<(int, int), int> = {}
+for x in range(size) {
+  for y in range(size) {
+    grid[(x, y)] = x * 1000 + y
+  }
+}
+var right = 0
+for x in range(size) {
+  for y in range(size) {
+    if grid[(x, y)] == x * 1000 + y {
+      right += 1
+    }
+  }
+}
+check("tuples", grid.len() == size * size and right == size * size and not grid.has((size, 0)))
+check("tuple removed", grid.remove((5, 6)) == 5006 and not grid.has((5, 6)) and grid.has((6, 5)))
+
+// Nested, with text and floats (0.0 and -0.0 are equal).
+var nested: dict<(str, (float, uint8)), int> = {}
+for i in range(200) {
+  nested[("k${i % 20}", (i as float / 2.0, (i % 7) as uint8))] = i
+}
+check("nested", nested.len() == 200 and nested[("k${3}", (1.5, 3 as uint8))] == 3)
+var zeros: dict<(float, int), str> = {}
+for i in range(20) {
+  zeros[(i as float, 0)] = "f${i}"
+}
+check("negative zero", zeros[(-0.0, 0)] == "f0")
+
+// Enums with and without payloads.
+var cells: dict<Cell, int> = {}
+cells[Cell.Empty] = -1
+for i in range(100) {
+  cells[Cell.Number(i)] = i
+  cells[Cell.Label("l${i}", (i, i % 2 == 0))] = i + 1000
+}
+check(
+  "enums",
+  cells.len() == 201
+    and cells[Cell.Empty] == -1
+    and cells[Cell.Number(42)] == 42
+    and cells[Cell.Label("l7", (7, false))] == 1007
+    and not cells.has(Cell.Label("l7", (7, true))),
+)
+
+// Optionals.
+var maybe: dict<int?, str> = {}
+maybe[null] = "none"
+for i in range(50) {
+  maybe[i] = "${i}"
+}
+check("optionals", maybe.len() == 51 and maybe[null] == "none" and maybe[49] == "49")
+
+// Objects: by their fields with `@derive(Eq)`, else by identity.
+var points = Set<Point>()
+for i in range(500) {
+  points.add(Point(i % 50, i % 25))
+}
+check(
+  "derived",
+  points.len() == 50 and points.contains(Point(49, 24)) and not points.contains(Point(24, 49)),
+)
+var named: dict<Named<int>, int> = {}
+for i in range(100) {
+  let key = Named<int>("n${i}", i)
+  key.next = Named<int>("next", i * 2)
+  named[key] = i
+}
+let wanted = Named<int>("n9", 9)
+check("derived, other link", not named.has(wanted))
+wanted.next = Named<int>("next", 18)
+check("derived, linked", named[wanted] == 9)
+var loose: dict<Loose, int> = {}
+for i in range(300) {
+  loose[Loose(i)] = i
+}
+check("own ==", loose.len() == 100 and loose[Loose(142)] == 242)
+var plain: dict<Plain, int> = {}
+var objects: list<Plain> = []
+for i in range(100) {
+  let object = Plain(i)
+  objects.push(object)
+  plain[object] = i
+}
+check("identity", plain[objects[77]] == 77 and not plain.has(Plain(77)))
+
+// `T?` where T is a tuple.
+var queue = Deque<(int, str)>()
+queue.pushBack((1, "one"))
+queue.pushBack((2, "two"))
+let front = queue.popFront()
+check("optional tuple", front is not null and front[0] == 1 and front[1] == "one")
+var pairs = [(1, 2), (3, 4)]
+let last = pairs.pop()
+if last is null {
+  check("pop", false)
+} else {
+  check("pop", last == (3, 4) and last[0] + last[1] == 7)
+}
+func find(pairs: list<(str, int)>, name: str) -> (str, int)? {
+  for pair in pairs {
+    if pair[0] == name {
+      return pair
+    }
+  }
+  return null
+}
+let stock = [("nut", 3), ("bolt", 5)]
+check(
+  "result",
+  find(stock, "bolt") == ("bolt", 5)
+    and find(stock, "gear") is null
+    and (find(stock, "gear") ?? ("none", 0))[1] == 0,
+)
+check("text", "${find(stock, "nut")} ${find(stock, "gear")}" == "(\"nut\", 3) null")
+
+if failures > 0 {
+  exit(1)
+}

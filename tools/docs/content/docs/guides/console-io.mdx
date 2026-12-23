@@ -188,6 +188,8 @@ Hello, Alan!
 
 `lesma run` passes everything after the file name to the program. A compiled program gets the arguments it is started with, and so does a WebAssembly build run with `node tools/wasm/run.mjs app.wasm a b`. See [the CLI page](/docs/tooling/cli#program-arguments) for how arguments are passed in a project.
 
+For options, checks and a `--help`, use the [`argparse`](/docs/guides/argparse) module.
+
 ## Exit codes
 
 A program that reaches the end of its code exits with code 0. `exit(code)` ends it immediately with the code you give, which shells and scripts read as success (0) or failure (anything else):

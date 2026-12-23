@@ -9,6 +9,7 @@
 #include <llvm/IR/Function.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/Transforms/Utils/ValueMapper.h>
 
 namespace lesma::backend {
 
@@ -40,6 +41,10 @@ private:
   /// Makes \p dest a copy of \p source (a function of another module of the same context);
   /// false when its body names something \p dest's module cannot.
   static auto importDefinition(llvm::Function& source, llvm::Function& dest) -> bool;
+  /// Gives \p dest a copy of \p variable, private data of another module, and of what it points
+  /// to, recorded in \p mapped; false when a copy would not be the same thing.
+  static auto copyLocalData(const llvm::GlobalVariable& variable, llvm::Module& dest,
+                            llvm::ValueToValueMapTy& mapped) -> bool;
   static auto collectReferencedGlobals(const llvm::Function& function,
                                        llvm::SmallPtrSetImpl<const llvm::GlobalValue*>& out)
       -> void;

@@ -584,6 +584,7 @@ auto backend::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm
     pb.registerVectorizerStartEPCallback(
         [](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel /*level*/) {
           fpm.addPass(LesmaClearDeferredUnrollPass());
+          fpm.addPass(LesmaSwitchToSelectPass());
         });
     LesmaArcCallOptPass arcCallPass;
     if (!arcCallPass.run(mod, mam).areAllPreserved()) {

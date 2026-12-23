@@ -10,6 +10,7 @@
 #include <llvm/Transforms/Utils/Cloning.h>
 
 #include "liblesma/Backend/BackendSupport.h"
+#include "liblesma/Backend/LlvmTypeLayout.h"
 
 namespace lesma::backend {
 
@@ -154,6 +155,41 @@ auto ShippedIr::collectReferencedGlobals(const llvm::Function& function,
   }
 }
 
+auto ShippedIr::copyLocalData(const llvm::GlobalVariable& variable, llvm::Module& dest,
+                              llvm::ValueToValueMapTy& mapped) -> bool {
+  if (mapped.count(&variable) != 0) {
+    return true;
+  }
+  // String literals and other private constants: the program gets a copy of its own. A literal's
+  // object is not constant, since its count moves, but any copy of it is as good.
+  bool const isLiteral = variable.getName().starts_with(LlvmTypeLayout::STATIC_STR_NAME);
+  if (!variable.hasLocalLinkage() || !variable.hasInitializer() ||
+      (!variable.isConstant() && !isLiteral)) {
+    return false;
+  }
+  llvm::SmallVector<const llvm::Constant*, 4> stack{variable.getInitializer()};
+  while (!stack.empty()) {
+    const llvm::Constant* constant = stack.pop_back_val();
+    if (llvm::isa<llvm::GlobalValue>(constant)) {
+      const auto* inner = llvm::dyn_cast<llvm::GlobalVariable>(constant);
+      if (inner == nullptr || !inner->isConstant() || !copyLocalData(*inner, dest, mapped)) {
+        return false;
+      }
+      continue;
+    }
+    for (const llvm::Value* operand : constant->operands()) {
+      stack.push_back(llvm::cast<llvm::Constant>(operand));
+    }
+  }
+  auto* copy = new llvm::GlobalVariable(
+      dest, variable.getValueType(), variable.isConstant(), llvm::GlobalValue::PrivateLinkage,
+      llvm::MapValue(variable.getInitializer(), mapped), variable.getName());
+  copy->setUnnamedAddr(variable.getUnnamedAddr());
+  copy->setAlignment(variable.getAlign());
+  mapped[&variable] = copy;
+  return true;
+}
+
 auto ShippedIr::importDefinition(llvm::Function& source, llvm::Function& destFn) -> bool {
   llvm::Module& dest = *destFn.getParent();
   llvm::SmallPtrSet<const llvm::GlobalValue*, 16> referenced;
@@ -191,28 +227,9 @@ auto ShippedIr::importDefinition(llvm::Function& source, llvm::Function& destFn)
       return false;
     }
     if (variable->hasLocalLinkage()) {
-      // String literals and other private constants: the program gets a copy of its own.
-      if (!variable->isConstant() || !variable->hasInitializer()) {
+      if (!copyLocalData(*variable, dest, mapped)) {
         return false;
       }
-      llvm::SmallVector<const llvm::Constant*, 4> stack{variable->getInitializer()};
-      while (!stack.empty()) {
-        const llvm::Constant* constant = stack.pop_back_val();
-        if (llvm::isa<llvm::GlobalValue>(constant)) {
-          return false;
-        }
-        for (const llvm::Value* operand : constant->operands()) {
-          stack.push_back(llvm::cast<llvm::Constant>(operand));
-        }
-      }
-      auto* copy = new llvm::GlobalVariable(
-          dest, variable->getValueType(), true, llvm::GlobalValue::PrivateLinkage,
-          const_cast<llvm::Constant*>( // NOLINT(cppcoreguidelines-pro-type-const-cast)
-              variable->getInitializer()),
-          variable->getName());
-      copy->setUnnamedAddr(variable->getUnnamedAddr());
-      copy->setAlignment(variable->getAlign());
-      mapped[variable] = copy;
       continue;
     }
     llvm::GlobalVariable* existing = dest.getGlobalVariable(variable->getName(), true);

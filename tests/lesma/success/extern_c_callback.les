@@ -18,4 +18,11 @@ qsort(word.cstr() as *int8, 4, 1, byByte)
 if word != "abcd" {
   exit(1)
 }
+// C writes to the variable's own bytes: not to a string it shared them with, nor to the literal.
+let original = "dbca"
+var shared = original
+qsort(shared.cstr() as *int8, 4, 1, byByte)
+if shared != "abcd" or original != "dbca" or "dbca" != original {
+  exit(1)
+}
 free(bytes)

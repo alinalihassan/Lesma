@@ -272,9 +272,9 @@ for b in word.bytes() {
 print(total)
 ```
 
-## Strings are shared
+## Strings are values
 
-A `str` is an object, and assigning it or passing it to a function shares it rather than copying it. Every method on this page returns a new string and leaves the original alone, so sharing is invisible, with one exception: assigning to an index, `s[i] = "x"`, changes the string in place, and every variable that refers to it sees the change:
+A `str` behaves like a number: no other variable sees what you do with yours. Every method on this page returns a new string and leaves the original alone, and assigning to an index, `s[i] = "x"`, changes only the variable you assign through, which has to be a `var`:
 
 ```les
 var original = "cat"
@@ -284,8 +284,6 @@ print(original)
 print(alias)
 ```
 
-Build a new string with `slice` and `+` when other code may hold the old one.
-
 ## Method summary
 
 | Method | Returns |
@@ -293,7 +291,7 @@ Build a new string with `slice` and `+` when other code may hold the old one.
 | `len()` | Length in bytes |
 | `isEmpty()` | Whether the length is 0 |
 | `s[i]` | The one-byte string at `i`; stops the program when out of range |
-| `s[i] = c` | Replaces the byte at `i` with the first byte of `c`, in place; stops the program when out of range |
+| `s[i] = c` | Replaces the byte at `i` with the first byte of `c`, in this variable only; stops the program when out of range |
 | `get(i)`, `charAt(i)` | The one-byte string at `i`, or `null` |
 | `slice(start)`, `slice(start, end)` | Bytes from `start` to `end` (exclusive); negative counts from the end |
 | `substring(start, length)` | `length` bytes from `start` |

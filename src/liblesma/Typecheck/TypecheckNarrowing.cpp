@@ -36,7 +36,7 @@ auto Typechecker::isSupportedUnionMemberType(Type* t) -> bool {
          (t->isFloatingPoint() ||
           t->isOneOf({BaseType::TY_INT, BaseType::TY_BOOL, BaseType::TY_CLASS, BaseType::TY_ENUM,
                       BaseType::TY_ANY, BaseType::TY_NULL, BaseType::TY_TRAIT_EXISTENTIAL,
-                      BaseType::TY_FUNCTION}));
+                      BaseType::TY_FUNCTION, BaseType::TY_TUPLE}));
 }
 
 auto Typechecker::lookupUnionNarrowedType(const UnionNarrowingStableKey& key) const -> Type* {

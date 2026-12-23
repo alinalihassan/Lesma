@@ -1,0 +1,27 @@
+// writeFile of json, csv and toml says so when a file cannot be written, also one that can be read.
+import csv
+import json
+import os
+import platform
+import toml
+
+let path = "/tmp/lesma-unwritable-${random(1, 1 << 40)}"
+let value = try json.parse("{\"a\": 1}")
+try json.writeFile(path, value)
+if (try json.readFile(path))["a"].asInt() != 1 {
+  exit(1)
+}
+if try? json.writeFile("/no/such/directory/file", value) {
+  exit(2)
+}
+if platform.os != platform.OS.Wasm {
+  os.shell("chmod 444 ${path}")
+  // Root may write to it all the same.
+  let writable = try? json.writeFile(path, value)
+  if (try? toml.writeFile(path, value)) != writable
+    or (try? csv.writeFile(path, [["a"]])) != writable {
+    exit(3)
+  }
+}
+file(path).delete()
+print("ok")
