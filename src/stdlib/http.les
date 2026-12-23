@@ -23,6 +23,7 @@ import thread
 from thread import AtomicInt, Task
 import url
 import json
+from compress import gzip
 from json import Json, JsonValue, JsonError, JsonConvertible
 from net import NetError
 
@@ -2866,5 +2867,66 @@ export func cors(
     let res = next()
     res.header("Access-Control-Allow-Origin", origin)
     return res
+  }
+}
+
+// Whether an `Accept-Encoding` header takes gzip: named, or covered by `*`, and not with `q=0`.
+func acceptsGzip(accepted: str) -> bool {
+  var takesAnything = false
+  for item in accepted.toLower().split(",") {
+    let parts = item.split(";")
+    let name = parts[0].trim()
+    if name != "gzip" and name != "*" {
+      continue
+    }
+    var wanted = true
+    for part in parts {
+      let parameter = part.replace(" ", "")
+      if parameter.startsWith("q=") {
+        wanted = parameter.slice(2).parseFloat() ?? 1.0 > 0.0
+      }
+    }
+    if name == "gzip" {
+      return wanted
+    }
+    takesAnything = wanted
+  }
+  return takesAnything
+}
+
+func isCompressible(contentType: str) -> bool {
+  let kind = contentType.split(";")[0].trim().toLower()
+  return kind.startsWith("text/")
+    or kind.endsWith("json")
+    or kind.endsWith("xml")
+    or kind.endsWith("javascript")
+    or kind == "application/wasm"
+}
+
+/**
+ * Middleware that sends text (HTML, JSON, CSS, JavaScript, XML) compressed with gzip to clients
+ * that accept it.
+ *
+ * @param level From 1 (fastest) to 9 (smallest).
+ * @param threshold Bodies of fewer bytes than this are sent as they are.
+ */
+export func compress(level: int = 6, threshold: int = 1024) -> func(
+  Context,
+  func() -> Response,
+) -> Response {
+  return func(c: Context, next: func() -> Response) -> Response {
+    let res = next()
+    if res.body.len() < threshold
+      or not isCompressible(res.contentType)
+      or res.getHeader("Content-Encoding") is not null {
+      return res
+    }
+    // A cache must not give the compressed body to a client that cannot read it.
+    res.appendHeader("Vary", "Accept-Encoding")
+    if not acceptsGzip(c.req.header("Accept-Encoding") ?? "") {
+      return res
+    }
+    res.body = gzip(res.body, level)
+    return res.header("Content-Encoding", "gzip")
   }
 }

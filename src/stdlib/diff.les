@@ -1,0 +1,483 @@
+// Differences between two texts, or two lists of strings: the fewest removals and additions that
+// turn one into the other (Myers' algorithm), and patches in the unified format `diff -u` and
+// `git diff` write.
+//
+//   import diff
+//
+//   for change in diff.lines(before, after) {
+//     print("${change.sign()} ${change.text}")
+//   }
+
+/** What a change does with its text. */
+export enum Kind {
+  /** It is in both. */
+  Same
+  /** It is only in the old one. */
+  Removed
+  /** It is only in the new one. */
+  Added
+}
+
+/** A piece of either text, and whether the other one has it. */
+@derive(Eq)
+export class Change {
+  let kind: Kind
+  let text: str
+
+  /** " ", "-" or "+", as patches mark lines. */
+  func sign() -> str {
+    return match self.kind {
+      Kind.Same => " "
+      Kind.Removed => "-"
+      Kind.Added => "+"
+    }
+  }
+}
+
+/** A patch that is not one, or that does not fit the text it is applied to. */
+export class PatchError impl Error, Display {
+  let reason: str
+
+  func new(reason: str) {
+    self.reason = reason
+  }
+  func message() -> str {
+    return self.reason
+  }
+  func str() -> str {
+    return self.reason
+  }
+}
+
+// Marks what of `before` is not in `after`, and the other way round. The items are numbers: the same
+// one for equal strings.
+class Finder {
+  let before: list<int>
+  let after: list<int>
+  let removed: list<bool>
+  let added: list<bool>
+  // The furthest point reached on each diagonal, from the start and from the end.
+  let forward: list<int>
+  let backward: list<int>
+  let middle: int
+
+  func new(before: list<int>, after: list<int>) {
+    self.before = before
+    self.after = after
+    self.removed = repeated(false, before.len())
+    self.added = repeated(false, after.len())
+    self.middle = before.len() + after.len() + 1
+    self.forward = repeated(0, 2 * self.middle + 1)
+    self.backward = repeated(0, 2 * self.middle + 1)
+  }
+  // The part of `before` from `a` to `b` against the part of `after` from `c` to `d`.
+  func compare(a: int, b: int, c: int, d: int) {
+    var from1 = a
+    var to1 = b
+    var from2 = c
+    var to2 = d
+    while from1 < to1 and from2 < to2 and self.before[from1] == self.after[from2] {
+      from1 += 1
+      from2 += 1
+    }
+    while from1 < to1 and from2 < to2 and self.before[to1 - 1] == self.after[to2 - 1] {
+      to1 -= 1
+      to2 -= 1
+    }
+    if from1 == to1 {
+      for i in range(from2, to2) {
+        self.added[i] = true
+      }
+      return
+    }
+    if from2 == to2 {
+      for i in range(from1, to1) {
+        self.removed[i] = true
+      }
+      return
+    }
+    let x, y = self.split(from1, to1, from2, to2)
+    self.compare(from1, x, from2, y)
+    self.compare(x, to1, y, to2)
+  }
+  // A point the shortest way passes, found by going from both ends until the two meet. Neither
+  // part before nor after it is everything, since the first and last items differ.
+  private func split(a: int, b: int, c: int, d: int) -> (int, int) {
+    let n = b - a
+    let m = d - c
+    let delta = n - m
+    let isOdd = delta & 1 != 0
+    let zero = self.middle
+    self.forward[zero + 1] = 0
+    self.backward[zero + 1] = 0
+    var steps = 0
+    while true {
+      var k = -steps
+      while k <= steps {
+        var x = 0
+        if k == -steps or k != steps and self.forward[zero + k - 1] < self.forward[zero + k + 1] {
+          x = self.forward[zero + k + 1]
+        } else {
+          x = self.forward[zero + k - 1] + 1
+        }
+        let startX = x
+        while x < n and x - k < m and self.before[a + x] == self.after[c + x - k] {
+          x += 1
+        }
+        self.forward[zero + k] = x
+        let other = delta - k
+        if isOdd and other > -steps and other < steps and x + self.backward[zero + other] >= n {
+          return (a + startX, c + startX - k)
+        }
+        k += 2
+      }
+      k = -steps
+      while k <= steps {
+        var x = 0
+        if k == -steps or k != steps and self.backward[zero + k - 1] < self.backward[zero + k + 1] {
+          x = self.backward[zero + k + 1]
+        } else {
+          x = self.backward[zero + k - 1] + 1
+        }
+        let startX = x
+        while x < n and x - k < m and self.before[b - 1 - x] == self.after[d - 1 - x + k] {
+          x += 1
+        }
+        self.backward[zero + k] = x
+        let other = delta - k
+        if not isOdd
+          and other >= -steps
+          and other <= steps
+          and x + self.forward[zero + other] >= n {
+          return (b - startX, d - startX + k)
+        }
+        k += 2
+      }
+      steps += 1
+    }
+    return (b, d)
+  }
+}
+
+func repeated<T>(value: T, count: int) -> list<T> {
+  var out: list<T> = []
+  for _ in range(count) {
+    out.push(value)
+  }
+  return out
+}
+
+// A number for each of `texts`: the same one for equal strings, counting up from 0.
+func numbered(texts: list<str>, numbers: dict<str, int>) -> list<int> {
+  var out: list<int> = []
+  for text in texts {
+    let known = numbers.get(text)
+    if known is null {
+      out.push(numbers.len())
+      numbers[text] = numbers.len()
+    } else {
+      out.push(known)
+    }
+  }
+  return out
+}
+
+/** The changes that turn the list `before` into `after`, with everything both have. */
+export func items(before: list<str>, after: list<str>) -> list<Change> {
+  // A string that is in only one of them can be told apart
+  // without searching, which keeps texts with little in common fast.
+  var numbers: dict<str, int> = {}
+  let oldNumbers = numbered(before, numbers)
+  let oldKinds = numbers.len()
+  let newNumbers = numbered(after, numbers)
+  var isInNew = repeated(false, numbers.len())
+  for number in newNumbers {
+    isInNew[number] = true
+  }
+  var removed = repeated(true, before.len())
+  var added = repeated(true, after.len())
+  var oldShared: list<int> = []
+  var oldPlaces: list<int> = []
+  var newShared: list<int> = []
+  var newPlaces: list<int> = []
+  for i in range(before.len()) {
+    if isInNew[oldNumbers[i]] {
+      oldShared.push(oldNumbers[i])
+      oldPlaces.push(i)
+    }
+  }
+  for i in range(after.len()) {
+    if newNumbers[i] < oldKinds {
+      newShared.push(newNumbers[i])
+      newPlaces.push(i)
+    }
+  }
+  let finder = Finder(oldShared, newShared)
+  finder.compare(0, oldShared.len(), 0, newShared.len())
+  for i in range(oldPlaces.len()) {
+    removed[oldPlaces[i]] = finder.removed[i]
+  }
+  for i in range(newPlaces.len()) {
+    added[newPlaces[i]] = finder.added[i]
+  }
+  var out: list<Change> = []
+  var i = 0
+  var j = 0
+  while i < before.len() or j < after.len() {
+    if i < before.len() and removed[i] {
+      out.push(Change(Kind.Removed, before[i]))
+      i += 1
+    } else if j < after.len() and added[j] {
+      out.push(Change(Kind.Added, after[j]))
+      j += 1
+    } else {
+      out.push(Change(Kind.Same, before[i]))
+      i += 1
+      j += 1
+    }
+  }
+  return out
+}
+
+// The lines of `text`, each with its line break, so that the last one tells whether it has one.
+func linesOf(text: str) -> list<str> {
+  var out = text.split("\n")
+  for i in range(out.len() - 1) {
+    out[i] += "\n"
+  }
+  if out[out.len() - 1] == "" {
+    out.pop()
+  }
+  return out
+}
+
+/**
+ * The changes from `before` to `after`, line by line. Each text has the line break that ends it, so
+ * the ones that are not `Added` together are `before`.
+ */
+export func lines(before: str, after: str) -> list<Change> {
+  return items(linesOf(before), linesOf(after))
+}
+
+/** The changes from `before` to `after` by words, spaces and punctuation, with neighbours joined. */
+export func words(before: str, after: str) -> list<Change> {
+  var out: list<Change> = []
+  for change in items(wordsOf(before), wordsOf(after)) {
+    if out.len() > 0 and out[out.len() - 1].kind == change.kind {
+      out[out.len() - 1] = Change(change.kind, out[out.len() - 1].text + change.text)
+    } else {
+      out.push(change)
+    }
+  }
+  return out
+}
+
+func wordsOf(text: str) -> list<str> {
+  var out: list<str> = []
+  var start = 0
+  // 0: a word (letters, digits, `_`, and every byte of a character beyond ASCII), 1: spaces.
+  var last = -1
+  for i in range(text.len()) {
+    let b = text.byteAt(i)
+    var kind = 2
+    if b >= 128 or b == 95 or b >= 48 and b <= 57 or b >= 65 and b <= 90 or b >= 97 and b <= 122 {
+      kind = 0
+    } else if b == 32 or b == 9 {
+      kind = 1
+    }
+    if i > start and (kind != last or kind == 2) {
+      out.push(text.slice(start, i))
+      start = i
+    }
+    last = kind
+  }
+  if start < text.len() {
+    out.push(text.slice(start))
+  }
+  return out
+}
+
+func span(start: int, count: int) -> str {
+  if count == 1 {
+    return "${start + 1}"
+  }
+  if count == 0 {
+    // The line it comes after.
+    return "${start},0"
+  }
+  return "${start + 1},${count}"
+}
+
+/**
+ * A patch in the unified format that turns `before` into `after`: "" when they are the same.
+ *
+ * @param oldName What the patch calls the old text, usually a path.
+ * @param newName What it calls the new one.
+ * @param context How many lines to show around each change.
+ */
+export func unified(
+  before: str,
+  after: str,
+  oldName: str = "old",
+  newName: str = "new",
+  context: int = 3,
+) -> str {
+  let changes = lines(before, after)
+  var out = ""
+  var i = 0
+  // The lines of either text before change `i`.
+  var oldLine = 0
+  var newLine = 0
+  while i < changes.len() {
+    if changes[i].kind == Kind.Same {
+      oldLine += 1
+      newLine += 1
+      i += 1
+      continue
+    }
+    // A hunk: from `context` lines before this change until twice as many have no change.
+    var first = i - context
+    if first < 0 {
+      first = 0
+    }
+    // The lines of context after the hunk before this one are its own.
+    let lead = i - first
+    var end = i
+    var same = 0
+    while end < changes.len() and same <= 2 * context {
+      if changes[end].kind == Kind.Same {
+        same += 1
+      } else {
+        same = 0
+      }
+      end += 1
+    }
+    if same > context {
+      end -= same - context
+    }
+    var body = ""
+    var oldCount = 0
+    var newCount = 0
+    for j in range(first, end) {
+      let change = changes[j]
+      if change.kind != Kind.Added {
+        oldCount += 1
+      }
+      if change.kind != Kind.Removed {
+        newCount += 1
+      }
+      body += change.sign() + change.text
+      if not change.text.endsWith("\n") {
+        body += "\n\\ No newline at end of file\n"
+      }
+    }
+    if out == "" {
+      out = "--- ${oldName}\n+++ ${newName}\n"
+    }
+    out += "@@ -${span(oldLine - lead, oldCount)} +${span(newLine - lead, newCount)} @@\n" + body
+    oldLine += oldCount - lead
+    newLine += newCount - lead
+    i = end
+  }
+  return out
+}
+
+func numberIn(text: str) throws PatchError -> int {
+  let number = text.parseInt()
+  if number is null {
+    throw PatchError("a hunk header that says no line: ${text}")
+  }
+  return number
+}
+
+/**
+ * `text` with a patch for it (in the unified format, for one file) applied. A line of the patch
+ * that is not in `text` where the patch says is an error.
+ */
+export func apply(text: str, patch: str) throws PatchError -> str {
+  let source = linesOf(text)
+  let steps = linesOf(patch)
+  var out = ""
+  // The next line of `text` to go into `out`.
+  var at = 0
+  var i = 0
+  var hunks = 0
+  while i < steps.len() {
+    if not steps[i].startsWith("@@ -") {
+      // Headers: `--- a`, `+++ b`, and what git writes before them.
+      i += 1
+      continue
+    }
+    hunks += 1
+    let ranges = steps[i].split(" ")
+    if ranges.len() < 4 {
+      throw PatchError("a hunk header that says no line: ${steps[i].trim()}")
+    }
+    let oldRange = ranges[1].slice(1).split(",")
+    let newRange = ranges[2].slice(1).split(",")
+    var oldLeft = 1
+    var newLeft = 1
+    if oldRange.len() > 1 {
+      oldLeft = try numberIn(oldRange[1])
+    }
+    if newRange.len() > 1 {
+      newLeft = try numberIn(newRange[1])
+    }
+    var start = try numberIn(oldRange[0])
+    if oldLeft > 0 {
+      start -= 1
+    }
+    if start < at or start + oldLeft > source.len() {
+      throw PatchError("the text has no line ${start + 1} for the patch to change")
+    }
+    while at < start {
+      out += source[at]
+      at += 1
+    }
+    i += 1
+    while oldLeft > 0 or newLeft > 0 {
+      if i >= steps.len() {
+        throw PatchError("the patch ends in the middle of a hunk")
+      }
+      let step = steps[i]
+      var line = step.slice(1)
+      i += 1
+      if i < steps.len() and steps[i].startsWith("\\") {
+        // "\ No newline at end of file".
+        line = line.slice(0, line.len() - 1)
+        i += 1
+      }
+      if step[0] == "+" {
+        newLeft -= 1
+        out += line
+        continue
+      }
+      if step[0] != "-" and step[0] != " " and step != "\n" {
+        throw PatchError(
+          "a line of a hunk that starts with neither a space, - nor +: ${step.trim()}",
+        )
+      }
+      if step == "\n" {
+        // An empty line whose space an editor removed.
+        line = step
+      }
+      if at >= source.len() or source[at] != line {
+        throw PatchError("line ${at + 1} of the text is not what the patch expects")
+      }
+      if step[0] != "-" {
+        newLeft -= 1
+        out += line
+      }
+      oldLeft -= 1
+      at += 1
+    }
+  }
+  if hunks == 0 and patch.trim() != "" {
+    throw PatchError("not a patch: there is no hunk in it")
+  }
+  while at < source.len() {
+    out += source[at]
+    at += 1
+  }
+  return out
+}

@@ -1,0 +1,72 @@
+---
+title: Compression
+description: Compress and decompress data in the gzip, zlib and DEFLATE formats.
+---
+
+The `compress` module makes data smaller and restores it, in the formats other programs use: gzip (`.gz` files, HTTP), zlib (PNG images) and raw DEFLATE. This page covers compressing, decompressing, and data you do not trust.
+
+## Compressing
+
+`compress.gzip(data)` gives the compressed bytes, and `compress.gunzip(data)` the original ones. Both take and return a `str`, which holds any bytes:
+
+```les
+import compress
+
+let text = "the same words again and again, ".repeat(100)
+let packed = compress.gzip(text)
+print("${text.len()} bytes became ${packed.len()}")
+print((try compress.gunzip(packed)) == text)
+```
+
+The second argument is how hard to look for repetitions, from 1 (fastest) to 9 (smallest). Without it the level is 6:
+
+```les
+import compress
+
+let text = "abcabcabd".repeat(1000)
+print(compress.gzip(text, 1).len() >= compress.gzip(text, 9).len())
+```
+
+## Other formats
+
+| Format | Compress | Decompress |
+| --- | --- | --- |
+| gzip, with a checksum | `compress.gzip` | `compress.gunzip` |
+| zlib, with a checksum | `compress.zlib` | `compress.unzlib` |
+| DEFLATE, nothing around it | `compress.deflate` | `compress.inflate` |
+
+`gunzip` also reads files made of several gzip files one after the other.
+
+## Files
+
+Read the file, then decompress what it holds:
+
+```les
+import compress
+
+let path = "/tmp/lesma-guide.txt.gz"
+file.write(path, compress.gzip("line one\nline two\n"))
+let text = try compress.gunzip(file(path).text() ?? "")
+for line in text.lines() {
+  print(line)
+}
+file(path).delete()
+```
+
+## Data you do not trust
+
+Decompressing throws a `CompressError` when the data is damaged, cut short or in another format. A few kilobytes can stand for gigabytes, so give a limit in bytes for data from outside your program:
+
+```les
+import compress
+from compress import CompressError
+
+let bomb = compress.gzip("0".repeat(5000000))
+let text = try compress.gunzip(bomb, 1000000) catch e: CompressError {
+  print(e.message())
+  ""
+}
+print(text.len())
+```
+
+An [HTTP server](/docs/guides/http) compresses its responses with the `http.compress()` middleware, and [requests](/docs/guides/requests) decompresses the responses it gets.

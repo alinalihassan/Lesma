@@ -8,7 +8,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg git cmake ninja-build pkg-config zip unzip tar python3 perl ccache \
-      build-essential libstdc++-12-dev \
+      build-essential libstdc++-12-dev libsqlite3-0 \
     && rm -rf /var/lib/apt/lists/*
 
 # Certificates the host trusts beyond the public roots (e.g. a TLS-inspecting proxy's root CA),

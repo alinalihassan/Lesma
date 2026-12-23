@@ -1,0 +1,13 @@
+// The enum in a field of an imported class is the enum its module exports.
+import "enum_in_class_of_module/shapes.les" as m
+from "enum_in_class_of_module/shapes.les" import Kind
+
+var round = 0
+for shape in m.shapes() {
+  if shape.kind == Kind.Round and shape.kind != m.Kind.Square {
+    round += 1
+  }
+}
+if round != 1 {
+  exit(1)
+}

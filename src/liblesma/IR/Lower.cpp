@@ -2260,6 +2260,14 @@ private:
                                  makeExpr(types.primitive(BaseType::TY_STRING), span, ConstCstr{bytes}),
                                  makeExpr(intType(), span, ConstInt{bytes.size()})}});
       readValue = [=, this] { return makeExpr(literalType, span, ConstStr{bytes}); };
+    } else if (auto const byte = byteOf(appended)) {
+      LocalId const value = newLocal(intType(), span, "appended");
+      initLocal(value, *byte, span);
+      inPlace = makeExpr(boolType(), span,
+                         CallIntrinsic{.id = IntrinsicId::StrAppendByte,
+                                       .args = {readPlace(at(), targetSpan),
+                                                readLocal(value, span)}});
+      readValue = [=, this] { return stringOfByte(readLocal(value, span), strType, span); };
     } else {
       LocalId const value = newLocal(strType, span, "appended");
       initLocal(value, convert(appended, strType, span), span);

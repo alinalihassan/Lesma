@@ -1,0 +1,69 @@
+---
+title: Diffs and Patches
+description: Find what changed between two texts, and write and apply patches.
+---
+
+The `diff` module finds the fewest lines or words to remove and add to turn one text into another. This page covers reading the changes, and patches in the format of `git diff`.
+
+## Changes
+
+`diff.lines` compares line by line. It returns both texts merged, each line with whether it is in both, was removed, or was added:
+
+```les
+import diff
+
+let before = "milk\neggs\nflour\n"
+let after = "milk\nbutter\nflour\nsugar\n"
+for change in diff.lines(before, after) {
+  print("${change.sign()} ${change.text.trim()}")
+}
+```
+
+A `Change` has the `text`, with the line break that ends it, and a `kind`: `Kind.Same`, `Kind.Removed` or `Kind.Added`. `sign()` is the kind as patches mark it: a space, `-` or `+`.
+
+`diff.words` does the same with words, and joins neighbours of the same kind, which suits a sentence:
+
+```les
+import diff
+from diff import Kind
+
+var out = ""
+for change in diff.words("the quick brown fox", "the slow brown fox") {
+  out += match change.kind {
+    Kind.Same => change.text
+    Kind.Removed => "[-${change.text}-]"
+    Kind.Added => "{+${change.text}+}"
+  }
+}
+print(out)
+```
+
+`diff.items` compares two lists of strings, for pieces of your own.
+
+## Patches
+
+`diff.unified` writes a patch in the format of `git diff` and `diff -u`, which `patch` and `git apply` read. The names are what the patch calls the two texts, and the last argument is how many lines to show around each change (3 without it). The result is `""` if the texts are the same:
+
+```les
+import diff
+
+let before = "[server]\nport = 80\nhost = \"localhost\"\n"
+let after = "[server]\nport = 8080\nhost = \"localhost\"\n"
+print(diff.unified(before, after, "a/config.toml", "b/config.toml"))
+```
+
+`diff.apply` applies such a patch, for one file, to the text it was made from. It throws a `PatchError` if the text does not have the lines the patch expects:
+
+```les
+import diff
+
+let before = "one\ntwo\nthree\n"
+let patch = diff.unified(before, "one\n2\nthree\n")
+print(try diff.apply(before, patch))
+
+let failed = try diff.apply("something else\n", patch) catch e {
+  print(e.message())
+  ""
+}
+print(failed == "")
+```

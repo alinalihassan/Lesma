@@ -1,0 +1,418 @@
+// Semantic versions (semver.org): `1.4.2`, `2.0.0-beta.1`, which is newer, and ranges of them
+// (`^1.4`), as npm writes them.
+//
+//   import semver
+//
+//   let version = try semver.parse("1.4.2")
+//   print(version < try semver.parse("1.10.0"))                   // true
+//   print(try semver.satisfies("1.4.2", "^1.2 || >=3"))           // true
+
+/** Text that is not a version or a range. */
+export class SemverError impl Error, Display {
+  let reason: str
+
+  func new(reason: str) {
+    self.reason = reason
+  }
+  func message() -> str {
+    return self.reason
+  }
+  func str() -> str {
+    return self.reason
+  }
+}
+
+/**
+ * A version. `<` and the like compare as the specification says: numbers as numbers, a
+ * prerelease before its release, and the build metadata not at all.
+ */
+export class Version impl Display {
+  let major: int
+  let minor: int
+  let patch: int
+  /** The parts after `-`: `["beta", "1"]` for `2.0.0-beta.1`. */
+  let prerelease: list<str>
+  /** What follows `+`, or "". */
+  let build: str
+
+  func new(major: int, minor: int, patch: int, prerelease: list<str> = [], build: str = "") {
+    self.major = major
+    self.minor = minor
+    self.patch = patch
+    self.prerelease = prerelease
+    self.build = build
+  }
+  func str() -> str {
+    var out = "${self.major}.${self.minor}.${self.patch}"
+    if self.prerelease.len() > 0 {
+      out += "-" + ".".join(self.prerelease)
+    }
+    if self.build != "" {
+      out += "+" + self.build
+    }
+    return out
+  }
+  func isPrerelease() -> bool {
+    return self.prerelease.len() > 0
+  }
+  /** Below 0 when this version is older than `other`, above 0 when it is newer, else 0. */
+  func compare(other: Version) -> int {
+    for difference in [
+      self.major - other.major,
+      self.minor - other.minor,
+      self.patch - other.patch,
+    ] {
+      if difference != 0 {
+        return difference
+      }
+    }
+    if self.isPrerelease() != other.isPrerelease() {
+      if self.isPrerelease() {
+        return -1
+      }
+      return 1
+    }
+    for i in range(self.prerelease.len()) {
+      if i >= other.prerelease.len() {
+        return 1
+      }
+      let order = compareIdentifiers(self.prerelease[i], other.prerelease[i])
+      if order != 0 {
+        return order
+      }
+    }
+    return self.prerelease.len() - other.prerelease.len()
+  }
+  func operator ==(other: Version) -> bool {
+    return self.compare(other) == 0
+  }
+  func operator <(other: Version) -> bool {
+    return self.compare(other) < 0
+  }
+  func operator <=(other: Version) -> bool {
+    return self.compare(other) <= 0
+  }
+  func operator >(other: Version) -> bool {
+    return self.compare(other) > 0
+  }
+  func operator >=(other: Version) -> bool {
+    return self.compare(other) >= 0
+  }
+  /** The next version for a change that breaks something (for a prerelease of one: its release). */
+  func nextMajor() -> Version {
+    if self.isPrerelease() and self.minor == 0 and self.patch == 0 {
+      return Version(self.major, 0, 0)
+    }
+    return Version(self.major + 1, 0, 0)
+  }
+  /** The next version for a new feature. */
+  func nextMinor() -> Version {
+    if self.isPrerelease() and self.patch == 0 {
+      return Version(self.major, self.minor, 0)
+    }
+    return Version(self.major, self.minor + 1, 0)
+  }
+  /** The next version for a fix. */
+  func nextPatch() -> Version {
+    if self.isPrerelease() {
+      return Version(self.major, self.minor, self.patch)
+    }
+    return Version(self.major, self.minor, self.patch + 1)
+  }
+}
+
+func isNumber(text: str) -> bool {
+  for b in text.bytes() {
+    if b < 48 or b > 57 {
+      return false
+    }
+  }
+  return text != ""
+}
+
+// Numbers before words, and by value; words in ASCII order.
+func compareIdentifiers(a: str, b: str) -> int {
+  if isNumber(a) and isNumber(b) {
+    // Without zeros in front, the longer number is the larger one, whatever its size.
+    if a.len() != b.len() {
+      return a.len() - b.len()
+    }
+  } else if isNumber(a) {
+    return -1
+  } else if isNumber(b) {
+    return 1
+  }
+  if a < b {
+    return -1
+  }
+  if a > b {
+    return 1
+  }
+  return 0
+}
+
+func numberOf(text: str, whole: str) throws SemverError -> int {
+  if not isNumber(text) or text.len() > 1 and text[0] == "0" or text.len() > 15 {
+    throw SemverError("not a version: ${whole}")
+  }
+  return text.parseInt() ?? 0
+}
+
+// The parts of a prerelease or of build metadata.
+func identifiers(text: str, whole: str, isPrerelease: bool) throws SemverError -> list<str> {
+  let parts = text.split(".")
+  for part in parts {
+    var isValid = part != ""
+      and not (isPrerelease and isNumber(part) and part.len() > 1 and part[0] == "0")
+    for b in part.bytes() {
+      if not (b >= 48 and b <= 57 or b >= 65 and b <= 90 or b >= 97 and b <= 122 or b == 45) {
+        isValid = false
+      }
+    }
+    if not isValid {
+      throw SemverError("not a version: ${whole}")
+    }
+  }
+  return parts
+}
+
+/** The version in `text`, which may start with `v`. */
+export func parse(text: str) throws SemverError -> Version {
+  let version, given = try parsePartial(text)
+  if given != 3 {
+    throw SemverError("not a version: ${text}")
+  }
+  return version
+}
+
+// A version that may leave out numbers (`1.2`) or have `x` or `*` for them, and how many it has.
+func parsePartial(text: str) throws SemverError -> (Version, int) {
+  var rest = text.trim()
+  if rest.startsWith("v") or rest.startsWith("V") {
+    rest = rest.slice(1)
+  }
+  var build = ""
+  let plus = rest.indexOf("+")
+  if plus is not null {
+    build = rest.slice(plus + 1)
+    try identifiers(build, text, false)
+    rest = rest.slice(0, plus)
+  }
+  var prerelease: list<str> = []
+  let dash = rest.indexOf("-")
+  if dash is not null {
+    prerelease = try identifiers(rest.slice(dash + 1), text, true)
+    rest = rest.slice(0, dash)
+  }
+  var numbers = [0, 0, 0]
+  var given = 0
+  let parts = rest.split(".")
+  if parts.len() > 3 {
+    throw SemverError("not a version: ${text}")
+  }
+  var isOpen = false
+  for part in parts {
+    if part == "x" or part == "X" or part == "*" {
+      isOpen = true
+    } else if isOpen {
+      throw SemverError("not a version: ${text}")
+    } else {
+      numbers[given] = try numberOf(part, text)
+      given += 1
+    }
+  }
+  if given < 3 and (prerelease.len() > 0 or build != "") {
+    throw SemverError("not a version: ${text}")
+  }
+  return (Version(numbers[0], numbers[1], numbers[2], prerelease, build), given)
+}
+
+enum Bound {
+  AtLeast
+  Above
+  AtMost
+  Below
+  Exactly
+}
+
+class Comparator {
+  let bound: Bound
+  let version: Version
+
+  func new(bound: Bound, version: Version) {
+    self.bound = bound
+    self.version = version
+  }
+  func accepts(version: Version) -> bool {
+    let order = version.compare(self.version)
+    return match self.bound {
+      Bound.AtLeast => order >= 0
+      Bound.Above => order > 0
+      Bound.AtMost => order <= 0
+      Bound.Below => order < 0
+      Bound.Exactly => order == 0
+    }
+  }
+}
+
+/**
+ * A set of versions, written as npm does: `^1.4.2` (1.4.2 or later, before 2.0.0), `~1.4` (any
+ * 1.4), `1.x`, `>=1.2 <3`, `1.2 - 2.4`, and several of them with `||` between.
+ */
+export class Range impl Display {
+  private let text: str
+  // A version is in the range when every comparator of one of the lists accepts it.
+  private let alternatives: list<list<Comparator>>
+
+  func new(text: str, alternatives: list<list<Comparator>>) {
+    self.text = text
+    self.alternatives = alternatives
+  }
+  func str() -> str {
+    return self.text
+  }
+  /**
+   * Whether `version` is in the range. A prerelease is only when the range names a prerelease of
+   * the same version: `^1.2.0` does not have `1.3.0-beta`, `>=1.3.0-alpha` does.
+   */
+  func contains(version: Version) -> bool {
+    for comparators in self.alternatives {
+      var isAccepted = true
+      var isNamed = not version.isPrerelease()
+      for comparator in comparators {
+        let limit = comparator.version
+        if not comparator.accepts(version) {
+          isAccepted = false
+        }
+        if limit.isPrerelease()
+          and limit.major == version.major
+          and limit.minor == version.minor
+          and limit.patch == version.patch {
+          isNamed = true
+        }
+      }
+      if isAccepted and isNamed {
+        return true
+      }
+    }
+    return false
+  }
+  /** The newest of `versions` that is in the range, or null. */
+  func newest(versions: list<Version>) -> Version? {
+    var best: Version? = null
+    for version in versions {
+      if self.contains(version) and (best is null or version > best) {
+        best = version
+      }
+    }
+    return best
+  }
+}
+
+// The first version after every one that starts with the given numbers (null: there is none).
+func after(version: Version, given: int) -> Version? {
+  return match given {
+    0 => null
+    1 => Version(version.major + 1, 0, 0, ["0"])
+    2 => Version(version.major, version.minor + 1, 0, ["0"])
+    _ => Version(version.major, version.minor, version.patch + 1, ["0"])
+  }
+}
+
+// Adds what one part of a range (`^1.2`, `>=3`, `1.x`) asks for.
+func addComparators(part: str, out: list<Comparator>) throws SemverError {
+  var sign = ""
+  for candidate in [">=", "<=", ">", "<", "=", "^", "~"] {
+    if sign == "" and part.startsWith(candidate) {
+      sign = candidate
+    }
+  }
+  let version, given = try parsePartial(part.slice(sign.len()))
+  let end = after(version, given)
+  if sign == "^" or sign == "~" {
+    out.push(Comparator(Bound.AtLeast, version))
+    var limit = end
+    if sign == "~" {
+      if given == 3 {
+        limit = after(version, 2)
+      }
+    } else if version.major > 0 or given == 1 {
+      limit = after(version, 1)
+    } else if version.minor > 0 or given == 2 {
+      limit = after(version, 2)
+    }
+    if limit is not null and given > 0 {
+      out.push(Comparator(Bound.Below, limit))
+    }
+    return
+  }
+  if sign == ">=" {
+    out.push(Comparator(Bound.AtLeast, version))
+    return
+  }
+  if sign == "<" {
+    var limit = version
+    if given < 3 {
+      // `<2` leaves the prereleases of 2.0.0 out too.
+      limit = Version(version.major, version.minor, version.patch, ["0"])
+    }
+    out.push(Comparator(Bound.Below, limit))
+    return
+  }
+  if given == 3 {
+    let bound = match sign {
+      ">" => Bound.Above
+      "<=" => Bound.AtMost
+      _ => Bound.Exactly
+    }
+    out.push(Comparator(bound, version))
+    return
+  }
+  if sign == ">" {
+    // Above every 1.2.x; above every version there is none.
+    out.push(Comparator(Bound.AtLeast, end ?? Version(1 << 60, 0, 0)))
+    return
+  }
+  if sign != "<=" {
+    out.push(Comparator(Bound.AtLeast, version))
+  }
+  if end is not null {
+    out.push(Comparator(Bound.Below, end))
+  }
+}
+
+/** The range in `text`; "" and `*` are every version. */
+export func parseRange(text: str) throws SemverError -> Range {
+  var alternatives: list<list<Comparator>> = []
+  for alternative in text.split("||") {
+    var comparators: list<Comparator> = []
+    let hyphen = alternative.indexOf(" - ")
+    if hyphen is not null {
+      try addComparators(">=" + alternative.slice(0, hyphen).trim(), comparators)
+      try addComparators("<=" + alternative.slice(hyphen + 3).trim(), comparators)
+    } else {
+      // `>= 1.2` is one part.
+      var spaced = " " + alternative.trim() + " "
+      for sign in [">=", "<=", ">", "<", "=", "^", "~"] {
+        while spaced.contains(sign + " ") {
+          spaced = spaced.replace(sign + " ", sign)
+        }
+      }
+      for part in spaced.split(" ") {
+        if part != "" {
+          try addComparators(part, comparators)
+        }
+      }
+      if comparators.len() == 0 {
+        comparators.push(Comparator(Bound.AtLeast, Version(0, 0, 0)))
+      }
+    }
+    alternatives.push(comparators)
+  }
+  return Range(text.trim(), alternatives)
+}
+
+/** Whether the version in `version` is in the range in `range`. */
+export func satisfies(version: str, range: str) throws SemverError -> bool {
+  return (try parseRange(range)).contains(try parse(version))
+}

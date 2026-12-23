@@ -151,7 +151,8 @@ print(app.request("/admin/stats").status)    // 401
 Middleware runs in the order it was added, for the paths its pattern matches (`*` or none for
 every path). `c.set(key, value)` stores a value for the handlers after it, read back with
 `c.get(key)` (an `any?`). `http.cors(origin)` is a ready-made middleware that adds the CORS
-headers and answers preflight `OPTIONS` requests.
+headers and answers preflight `OPTIONS` requests. `http.compress()` is another: it sends text of
+1,024 bytes or more (HTML, JSON, CSS, JavaScript) compressed with gzip to clients that accept it.
 
 ## Errors
 

@@ -23,7 +23,7 @@ namespace lesma::rt {
 
 // While nothing is reserved the "range" starts at the top of the address space, where no block is.
 constexpr uintptr_t NO_RANGE = ~static_cast<uintptr_t>(0) - SLAB_RANGE_BYTES + 1U;
-constexpr uint32_t PAGE_HEADER_BYTES = 64U;
+constexpr uint32_t PAGE_HEADER_BYTES = 2U * SLAB_LINE_BYTES;
 // When a free is more than a push: never for the page its class allocates from, when it empties one
 // that waits with free blocks, and always for a page that had none.
 constexpr int32_t NOTIFY_NEVER = -1;
@@ -179,8 +179,25 @@ auto takeRemote(SlabHeap* heap) noexcept -> bool {
   return true;
 }
 
+// Puts a chain of blocks on the list their owner takes back.
+void pushRemote(SlabHeap* owner, void* first, void* last) noexcept {
+  void* head = owner->remote.load(std::memory_order_relaxed);
+  do {
+    *static_cast<void**>(last) = head;
+  } while (!owner->remote.compare_exchange_weak(head, first, std::memory_order_release,
+                                                std::memory_order_relaxed));
+}
+
+void flushOutgoing(SlabHeap* heap) noexcept {
+  if (heap->outgoingCount != 0U) {
+    pushRemote(heap->outgoingTo, heap->outgoing, heap->outgoingLast);
+    heap->outgoingCount = 0U;
+  }
+}
+
 void retireThreadHeap(void* heapPtr) noexcept {
   auto* heap = static_cast<SlabHeap*>(heapPtr);
+  flushOutgoing(heap);
   __lesma_slab_heap = nullptr;
   pthread_mutex_lock(&g_lock);
   heap->nextIdle = g_idleHeaps;
@@ -247,7 +264,11 @@ auto __lesma_slab_thread_heap() noexcept -> SlabHeap* {
   }
   pthread_mutex_unlock(&g_lock);
   if (heap == nullptr) {
-    heap = static_cast<SlabHeap*>(std::calloc(1U, sizeof(SlabHeap)));
+    void* memory = nullptr;
+    if (posix_memalign(&memory, SLAB_LINE_BYTES, sizeof(SlabHeap)) != 0) {
+      std::abort();
+    }
+    heap = static_cast<SlabHeap*>(std::memset(memory, 0, sizeof(SlabHeap)));
   }
   __lesma_slab_heap = heap;
   if (g_heapKeyMade) {
@@ -268,12 +289,25 @@ void __lesma_slab_after_free(SlabPage* page) noexcept {
 }
 
 void __lesma_slab_free_remote(SlabPage* page, void* block) noexcept {
-  std::atomic<void*>& list = page->heap->remote;
-  void* head = list.load(std::memory_order_relaxed);
-  do {
-    *static_cast<void**>(block) = head;
-  } while (!list.compare_exchange_weak(head, block, std::memory_order_release,
-                                       std::memory_order_relaxed));
+  SlabHeap* const owner = page->heap;
+  SlabHeap* const heap = __lesma_slab_heap;
+  if (heap == nullptr) { // a thread that has allocated nothing
+    pushRemote(owner, block, block);
+    return;
+  }
+  if (heap->outgoingTo != owner) {
+    flushOutgoing(heap);
+    heap->outgoingTo = owner;
+  }
+  if (heap->outgoingCount == 0U) {
+    heap->outgoingLast = block;
+  } else {
+    *static_cast<void**>(block) = heap->outgoing;
+  }
+  heap->outgoing = block;
+  if (++heap->outgoingCount == SLAB_REMOTE_BATCH) {
+    flushOutgoing(heap);
+  }
 }
 
 void __lesma_slab_enable_threads() noexcept {

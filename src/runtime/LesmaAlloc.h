@@ -11,8 +11,10 @@
 //
 // Threads: until `__lesma_rt_enable_mt` there is one heap, reached without thread-local storage.
 // Afterwards each thread has its own; a block freed by a thread that does not own its page is
-// pushed onto the owner's `remote` list, which the owner takes back when a page runs out. A heap
-// outlives its thread: the next new thread takes it over.
+// pushed onto the owner's `remote` list, which the owner takes back when a page runs out. The
+// freeing thread hands over up to SLAB_REMOTE_BATCH such blocks at a time (`outgoing`), so many
+// threads freeing one thread's blocks do not queue up for that list. A heap outlives its thread:
+// the next new thread takes it over.
 
 #include <atomic>
 #include <cstddef>
@@ -27,25 +29,36 @@ constexpr size_t SLAB_CLASSES = SLAB_MAX_BYTES / SLAB_GRANULE + 1U;
 constexpr size_t SLAB_PAGE_BYTES = size_t{64U} * 1024U;
 constexpr size_t SLAB_RANGE_BYTES = size_t{64U} << 30U;
 
+/// More than any line of cache is on the platforms Lesma runs on.
+constexpr size_t SLAB_LINE_BYTES = 128U;
+constexpr uint32_t SLAB_REMOTE_BATCH = 32U;
+
 struct SlabHeap;
 
 struct SlabPage {
   void* free;         // blocks of this page ready to be handed out
   int32_t used;       // blocks handed out (remote frees count once the owner takes them)
   int32_t notify;     // `used` at or below this after a free needs __lesma_slab_after_free
-  uint32_t blockSize; // bytes
   uint32_t bump;      // offset of the first block never handed out
-  SlabHeap* heap;     // its owner
   SlabPage* prev;     // the owner's pages of this class that have free blocks
   SlabPage* next;
+  // What other threads read, away from what the owner keeps writing.
+  alignas(SLAB_LINE_BYTES) SlabHeap* heap; // its owner
+  uint32_t blockSize;                      // bytes
 };
 
 struct SlabHeap {
   // The page each class allocates from (null at first).
   SlabPage* current[SLAB_CLASSES];
   SlabPage* partial[SLAB_CLASSES];
-  std::atomic<void*> remote;
   SlabHeap* nextIdle;
+  // Blocks of another heap's that this one's thread freed and has not handed over yet.
+  SlabHeap* outgoingTo;
+  void* outgoing;
+  void* outgoingLast;
+  uint32_t outgoingCount;
+  // Written by other threads.
+  alignas(SLAB_LINE_BYTES) std::atomic<void*> remote;
 };
 
 // C names: programs do not link the C++ runtime, and the archive is checked for C++ symbols.

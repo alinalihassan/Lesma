@@ -1,0 +1,60 @@
+// The uuid module: the bits each version sets, order, parsing, and names as RFC 9562 has them.
+import time
+import uuid
+from uuid import Uuid
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print(what)
+    exit(1)
+  }
+}
+let random = uuid.v4()
+check(random.version() == 4, "v4 ${random}")
+check(random.unixMillis() is null, "v4 has no time")
+check("89ab".contains(random.str()[19]), "variant ${random}")
+check(random != uuid.v4(), "two alike")
+
+let start = time.nowMillis()
+let first = uuid.v7()
+let made = first.unixMillis() ?? 0
+check(first.version() == 7 and made >= start and made <= time.nowMillis(), "v7 ${first}")
+check("89ab".contains(first.str()[19]), "variant ${first}")
+time.sleep(0.003)
+let second = uuid.v7()
+check(first < second and second > first and not (second < first), "${first} before ${second}")
+
+check(
+  uuid.v5(uuid.DNS, "python.org").str() == "886313e1-3b8a-5372-9b90-0c9aee199e5d",
+  "v5 of a domain",
+)
+check(uuid.v5(uuid.URL, "a") != uuid.v5(uuid.DNS, "a"), "namespaces")
+check(uuid.DNS.str() == "6ba7b810-9dad-11d1-80b4-00c04fd430c8", "the DNS namespace")
+check(uuid.none().str() == "00000000-0000-0000-0000-000000000000", "none")
+check(uuid.none().bytes().len() == 16 and uuid.DNS.bytes().byteAt(1) == 167, "bytes")
+
+for text in [
+  "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+  "6BA7B810-9DAD-11D1-80B4-00C04FD430C8",
+  "6ba7b8109dad11d180b400c04fd430c8",
+  "{6ba7b810-9dad-11d1-80b4-00c04fd430c8}",
+  "urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+] {
+  let id = uuid.parse(text)
+  check(id is not null and id == uuid.DNS, text)
+}
+for text in [
+  "",
+  "{}",
+  "6ba7b810-9dad-11d1-80b4-00c04fd430c",
+  "6ba7b810-9dad-11d1-80b4-00c04fd430cg",
+  "6ba7b8109-dad-11d1-80b4-00c04fd430c8",
+  "6ba7b810-9dad-11d1-80b4-00c04fd430c8 ",
+] {
+  check(uuid.parse(text) is null, "accepted '${text}'")
+}
+
+var names: dict<Uuid, str> = {}
+names[first] = "first"
+names[second] = "second"
+check(names[uuid.parse(first.str()) ?? second] == "first", "as a key")

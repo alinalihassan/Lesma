@@ -1,0 +1,113 @@
+---
+title: SQLite
+description: Keep data in an SQLite database, and read and change it with SQL.
+---
+
+The `sqlite` module opens SQLite databases: files that hold tables, which you read and change with SQL. This page covers running statements, reading rows, transactions, and errors.
+
+The module uses the SQLite library of the system. macOS has it; on Linux install the package `libsqlite3-0` (Debian, Ubuntu) or `sqlite-libs` (Fedora). It is not available in WebAssembly programs, so the examples on this page have no Run button.
+
+## Opening a database and running statements
+
+`sqlite.open(path)` opens a file, and makes it when there is none. The path `":memory:"` gives a database that lasts as long as the program uses it. `execute` runs a statement and returns how many rows it changed:
+
+```les nocheck
+import sqlite
+
+let db = try sqlite.open(":memory:")
+try db.execute("create table users (id integer primary key, name text unique, age integer)")
+try db.execute("insert into users (name, age) values (?, ?)", ["Ada", 36])
+print(db.lastInsertId())
+```
+
+Write a `?` for each value and give the values in a list. Never build a statement by putting values into its text: a value could then change what the statement does.
+
+A database is closed when nothing uses it any more.
+
+## Reading rows
+
+`query` returns the rows of the result. `row["age"]` is a column as a [`Json`](/docs/guides/json) value, with `asInt()`, `asStr()`, `asFloat()`, `asBool()` and `isNull()`, and `row.text("name")` is a column as text:
+
+```les nocheck
+import sqlite
+
+let db = try sqlite.open(":memory:")
+try db.script("create table users (name text, age integer);
+  insert into users values ('Ada', 36), ('Alan', 41);")
+
+for row in try db.query("select name, age from users where age > ? order by name", [30]) {
+  let age = row["age"].asInt() ?? 0
+  print("${row.text("name")} turns ${age + 1}")
+}
+```
+
+`queryOne` returns the first row, or `null` when there is none. `each` calls a function with one row after another, for results that are too long to hold at once. `script` runs several statements separated by `;`.
+
+### Rows as objects
+
+`queryAs` makes an object of a `@derive(Json)` class of each row. The fields have the names of the columns:
+
+```les nocheck
+import sqlite
+
+@derive(Json)
+class User {
+  let name: str
+  let age: int?
+  let admin: bool
+}
+
+let db = try sqlite.open(":memory:")
+try db.script("create table users (name text, age integer, admin boolean);
+  insert into users values ('Ada', 36, true), ('Alan', null, false);")
+for user in try db.queryAs<User>("select * from users") {
+  print("${user.name} ${user.admin}")
+}
+```
+
+SQLite keeps a boolean as 0 or 1. A column declared `boolean` is read as a `bool`.
+
+## Many times the same statement
+
+`prepare` gives a `Statement` to run again and again with other values. Put many inserts into one transaction: each one outside of it waits for the disk.
+
+```les nocheck
+import sqlite
+
+let db = try sqlite.open(":memory:")
+try db.execute("create table points (x integer, y integer)")
+let insert = try db.prepare("insert into points values (?, ?)")
+try db.transaction(func() {
+  for i in range(1000) {
+    try insert.execute([i, i * i])
+  }
+})
+```
+
+## Transactions
+
+`db.transaction(body)` makes all changes of `body` or none: when it throws, they are undone and the error is thrown on. A transaction inside another one undoes only its own changes.
+
+```les nocheck
+import sqlite
+
+let db = try sqlite.open(":memory:")
+try db.execute("create table accounts (name text primary key, money integer check (money >= 0))")
+try db.execute("insert into accounts values ('ada', 50), ('alan', 0)")
+
+try db.transaction(func() {
+  try db.execute("update accounts set money = money + 80 where name = 'alan'")
+  try db.execute("update accounts set money = money - 80 where name = 'ada'")
+}) catch e {
+  print(e.message())
+}
+print((try db.query("select * from accounts"))[1])
+```
+
+## Errors
+
+Everything that can fail throws a `SqliteError`. Its `reason` is what SQLite says, `sql` the statement and `code` SQLite's result code. `isConstraint()` is true when a row broke a rule of its table, and `isBusy()` when another connection used the database for longer than 5 seconds (`db.setBusyTimeout(seconds)` changes that).
+
+## Several tasks
+
+Tasks may share a `Database`: SQLite lets one of them in at a time. Give each task its own `Statement`, and its own connection for transactions of its own.

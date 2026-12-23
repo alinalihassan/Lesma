@@ -13,6 +13,8 @@
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
 #include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
+#include <llvm/ExecutionEngine/Orc/MapperJITLinkMemoryManager.h>
+#include <llvm/ExecutionEngine/Orc/MemoryMapper.h>
 #include <llvm/ExecutionEngine/Orc/ObjectFileInterface.h>
 #include <llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h>
 #include <llvm/ExecutionEngine/Orc/ObjectTransformLayer.h>
@@ -118,11 +120,21 @@ private:
   char globalPrefix;
 };
 
+// Address space all of a program's objects are linked into. They refer to each other's hidden
+// symbols with 32-bit offsets (a large program is several objects), and mapped one by one two of
+// them may lie on either side of the runtime's 64 GiB of pages (LesmaAlloc.h). Only the pages used
+// take memory.
+constexpr size_t JIT_RESERVATION_BYTES = size_t{256U} << 20U;
+
 auto createJit(const llvm::DataLayout& dataLayout, const llvm::Triple& triple)
     -> std::unique_ptr<llvm::orc::LLJIT> {
   llvm::orc::LLJITBuilder jitBuilder{};
   jitBuilder.setDataLayout(dataLayout);
   jitBuilder.setJITTargetMachineBuilder(llvm::orc::JITTargetMachineBuilder(triple));
+  jitBuilder.setMemoryManagerCreator([](llvm::orc::ExecutionSession& /*session*/) {
+    return llvm::orc::MapperJITLinkMemoryManager::CreateWithMapper<
+        llvm::orc::InProcessMemoryMapper>(JIT_RESERVATION_BYTES);
+  });
   auto jitOrErr = jitBuilder.create();
   if (!jitOrErr) {
     throw CodegenError({}, std::string("Couldn't initialize JIT:\n") +

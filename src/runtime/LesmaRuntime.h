@@ -77,6 +77,9 @@ auto __lesma_rt_str_concat2(const char* a, int64_t aLen, const char* b, int64_t 
 auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> void*;
 auto __lesma_rt_str_append_in_place(void* str, const void* rhsStr) noexcept -> int32_t;
 auto __lesma_rt_str_append_bytes(void* str, const char* bytes, int64_t length) noexcept -> int32_t;
+// Destroys a string whose bytes are in a buffer of its own that appends grow, whose capacity is
+// kept where the object's own bytes were (code that appends one byte compares with it).
+auto __lesma_rt_str_destroy_ext(void* payload) noexcept -> void;
 auto __lesma_rt_str_from_i64(int64_t value, void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_from_u64(uint64_t value, void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_lit_i64(const char* lit, int64_t litLen, int64_t value,
@@ -245,6 +248,7 @@ enum class LesmaRuntimeEffect : uint8_t {
   X(__lesma_rt_str_append_unique, Plain)                                                           \
   X(__lesma_rt_str_append_in_place, Plain)                                                         \
   X(__lesma_rt_str_append_bytes, Plain)                                                            \
+  X(__lesma_rt_str_destroy_ext, Plain)                                                             \
   X(__lesma_rt_str_lit_i64, AllocArgRead)                                                          \
   X(__lesma_rt_str_join, Alloc)                                                                    \
   X(__lesma_rt_str_find_byte, ReadArgMem)                                                          \

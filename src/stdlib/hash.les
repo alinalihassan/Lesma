@@ -1313,8 +1313,11 @@ export func hmacSha1(key: str, message: str) -> str {
  * @returns The checksum as a non-negative int below 2^32 (crc32("123456789") is 0xcbf43926).
  */
 export func crc32(text: str) -> int {
-  let p: cstr = text.cstr()
-  let n: int = text.len()
+  return __crc32At(text.cstr(), text.len())
+}
+
+// The same for the `n` bytes at `p` (`compress` checks what it has not made a string of yet).
+export func __crc32At(p: cstr, n: int) -> int {
   if __str_rt_is_native() {
     return __lesma_rt_crc32(0xffffffff, p, n) ^ 0xffffffff
   }

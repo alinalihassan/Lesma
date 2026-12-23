@@ -1,0 +1,1596 @@
+// DEFLATE compression (RFC 1951) in its three wrappings: gzip (RFC 1952: files, HTTP's
+// `Content-Encoding: gzip`), zlib (RFC 1950: PNG, HTTP's `deflate`) and none.
+//
+//   let packed = compress.gzip(text)
+//   let text = try compress.gunzip(packed)
+//
+// Data is a `str`, whose bytes may be any bytes. The work is done on raw memory: a bit buffer of 64
+// bits that is filled and emptied a word at a time, tables of plain integers, and output that grows
+// by doubling. Every index into those is checked where it comes from the data; addresses are `int`s
+// (`at8` and the like read what is at one).
+import hash
+
+func extern malloc(size: int) -> *int8
+
+func extern calloc(count: int, size: int) -> *int8
+
+func extern realloc(ptr: *int8, size: int) -> *int8
+
+func extern free(ptr: *int8)
+
+func extern memcpy(dest: *int8, src: *int8, size: int) -> *int8
+
+func extern memset(dest: *int8, value: int32, size: int) -> *int8
+
+/** Data that is not what the decompressor was told to expect, or that is damaged or cut short. */
+export class CompressError impl Error, Display {
+  /** What is wrong with the data. */
+  let reason: str
+
+  func new(reason: str) {
+    self.reason = reason
+  }
+  func message() -> str {
+    return self.reason
+  }
+  func str() -> str {
+    return self.reason
+  }
+}
+
+@inline
+func at8(address: int) -> int {
+  return *(address as *uint8) as int
+}
+
+@inline
+func at16(address: int, index: int) -> int {
+  return *((address + index * 2) as *uint16) as int
+}
+
+@inline
+func at32(address: int, index: int) -> int {
+  return *((address + index * 4) as *uint32) as int
+}
+
+@inline
+func put8(address: int, value: int) {
+  *(address as *uint8) = value as uint8
+}
+
+@inline
+func put16(address: int, index: int, value: int) {
+  *((address + index * 2) as *uint16) = value as uint16
+}
+
+@inline
+func put32(address: int, index: int, value: int) {
+  *((address + index * 4) as *uint32) = value as uint32
+}
+
+// The eight bytes at an address, of any alignment.
+@inline
+func word(address: int) -> int {
+  return __cstr_word_at(address as cstr, 0) as int
+}
+
+@inline
+func putWord(address: int, value: int) {
+  __cstr_word_set(address as cstr, 0, value)
+}
+
+// Without the sign: `>>` keeps it.
+@inline
+func shiftRight(value: int, count: int) -> int {
+  return (value as uint64 >> count as uint64) as int
+}
+
+func zeros(count: int) -> list<int> {
+  var out: list<int> = []
+  for _ in range(count) {
+    out.push(0)
+  }
+  return out
+}
+
+func tableOf(values: list<int>) -> int {
+  let table = malloc(values.len() * 2) as int
+  for i in range(values.len()) {
+    put16(table, i, values[i])
+  }
+  return table
+}
+
+// Length codes 257..285 and distance codes 0..29: the smallest value of each, and how many extra
+// bits follow the code.
+let LENGTH_BASE = tableOf(
+  [
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    13,
+    15,
+    17,
+    19,
+    23,
+    27,
+    31,
+    35,
+    43,
+    51,
+    59,
+    67,
+    83,
+    99,
+    115,
+    131,
+    163,
+    195,
+    227,
+    258,
+  ],
+)
+let LENGTH_EXTRA = tableOf(
+  [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0],
+)
+let DISTANCE_BASE = tableOf(
+  [
+    1,
+    2,
+    3,
+    4,
+    5,
+    7,
+    9,
+    13,
+    17,
+    25,
+    33,
+    49,
+    65,
+    97,
+    129,
+    193,
+    257,
+    385,
+    513,
+    769,
+    1025,
+    1537,
+    2049,
+    3073,
+    4097,
+    6145,
+    8193,
+    12289,
+    16385,
+    24577,
+  ],
+)
+let DISTANCE_EXTRA = tableOf(
+  [
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    2,
+    2,
+    3,
+    3,
+    4,
+    4,
+    5,
+    5,
+    6,
+    6,
+    7,
+    7,
+    8,
+    8,
+    9,
+    9,
+    10,
+    10,
+    11,
+    11,
+    12,
+    12,
+    13,
+    13,
+  ],
+)
+// The order the lengths of the code length code are written in.
+let CODE_LENGTH_ORDER = tableOf([16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15])
+let MAX_CODE_BITS = 15
+let END_OF_BLOCK = 256
+let WINDOW = 32768
+let MAX_MATCH = 258
+
+// `code`'s low `length` bits the other way round: Huffman codes are written first bit first.
+func reversed(code: int, length: int) -> int {
+  var source = code
+  var out = 0
+  for _ in range(length) {
+    out = out << 1 | source & 1
+    source = source >> 1
+  }
+  return out
+}
+
+// Decompressing.
+//
+// A decoding table has an entry (32 bits) for each value of the next `bits` bits; a code longer than
+// that leads to a second table for the bits after them. An entry:
+//   bits 0-4    how many bits the code (the part of it this table looks at) takes; 0: no such code
+//   bits 5-8    how many extra bits follow it
+//   bits 9-11   what it is: one of the kinds below
+//   bits 16-31  the literal, the smallest length or distance, or where the second table starts
+let KIND_VALUE = 0
+let KIND_LITERAL = 1
+let KIND_END = 2
+let KIND_TABLE = 3
+// What a table is for.
+let FOR_CODE_LENGTHS = 0
+let FOR_LITERALS = 1
+let FOR_DISTANCES = 2
+let LITERAL_BITS = 11
+let DISTANCE_BITS = 9
+let CODE_LENGTH_BITS = 7
+// More than any complete code needs (zlib's `enough`: 2342 for 286 symbols of 11 + 4 bits).
+let TABLE_ENTRIES = 4096
+
+func entryFor(purpose: int, symbol: int) -> int {
+  if purpose == FOR_CODE_LENGTHS {
+    return symbol << 16
+  }
+  if purpose == FOR_DISTANCES {
+    if symbol >= 30 {
+      return -1
+    }
+    return at16(DISTANCE_BASE, symbol) << 16 | at16(DISTANCE_EXTRA, symbol) << 5
+  }
+  if symbol < 256 {
+    return symbol << 16 | KIND_LITERAL << 9
+  }
+  if symbol == END_OF_BLOCK {
+    return KIND_END << 9
+  }
+  if symbol >= 286 {
+    return -1
+  }
+  return at16(LENGTH_BASE, symbol - 257) << 16 | at16(LENGTH_EXTRA, symbol - 257) << 5
+}
+
+class Inflater {
+  // The input: the next byte's address and the end's, and bits taken from it and not used.
+  var next: int
+  let end: int
+  var buffer: int = 0
+  var held: int = 0
+  // Zero bytes given for ones past the end: codes are looked up with more bits than they have.
+  var missing: int = 0
+  // The output, malloc's.
+  var out: int
+  var length: int = 0
+  var capacity: int
+  let limit: int
+  // A stream's output starts here: its matches reach no further back.
+  var start: int = 0
+  let literals: int
+  let distances: int
+  let lengths: int
+  var fixedTables: bool = false
+
+  func new(next: int, end: int, expected: int, limit: int) {
+    self.next = next
+    self.end = end
+    self.limit = limit
+    self.capacity = expected + 1024
+    self.out = malloc(self.capacity) as int
+    self.literals = malloc(TABLE_ENTRIES * 4) as int
+    self.distances = malloc(TABLE_ENTRIES * 4) as int
+    self.lengths = malloc(512) as int
+  }
+  func deinit() {
+    free(self.out as *int8)
+    free(self.literals as *int8)
+    free(self.distances as *int8)
+    free(self.lengths as *int8)
+  }
+  func take() -> str {
+    if self.length == 0 {
+      return ""
+    }
+    let buffer = realloc(self.out as *int8, self.length + 1)
+    self.out = 0
+    put8(buffer as int + self.length, 0)
+    return str.__adopt(buffer as cstr, self.length)
+  }
+  func checkLimit(length: int) throws CompressError {
+    if self.limit >= 0 and length > self.limit {
+      throw CompressError("the data takes more than ${self.limit} bytes decompressed")
+    }
+  }
+  // Room for `more` bytes, and for what copying whole words writes past them.
+  func reserve(more: int) {
+    if self.length + more + 1024 > self.capacity {
+      self.capacity = self.capacity * 2 + more + 1024
+      self.out = realloc(self.out as *int8, self.capacity) as int
+    }
+  }
+  // At least 56 bits in the buffer.
+  @inline
+  func fill() {
+    if self.end - self.next >= 8 {
+      self.buffer = self.buffer | word(self.next) << self.held
+      self.next += 63 - self.held >> 3
+      self.held = self.held | 56
+    } else {
+      self.fillSlowly()
+    }
+  }
+  @noinline
+  func fillSlowly() {
+    while self.held < 56 {
+      if self.next < self.end {
+        self.buffer = self.buffer | at8(self.next) << self.held
+        self.next += 1
+      } else {
+        self.missing += 1
+      }
+      self.held += 8
+    }
+  }
+  func bits(count: int) -> int {
+    if self.held < count {
+      self.fill()
+    }
+    let value = self.buffer & (1 << count) - 1
+    self.buffer = shiftRight(self.buffer, count)
+    self.held -= count
+    return value
+  }
+  // Whether more bits were used than the input has.
+  func isPastEnd() -> bool {
+    return self.missing * 8 > self.held
+  }
+  // Drops the rest of a byte and gives whole bytes back to the input.
+  func alignToByte() throws CompressError {
+    if self.isPastEnd() {
+      throw CompressError("the compressed data ends too early")
+    }
+    self.next -= self.held / 8 - self.missing
+    self.buffer = 0
+    self.held = 0
+    self.missing = 0
+  }
+  // Fills `table` for the code whose symbols have the lengths at `lengths`.
+  func build(table: int, bits: int, purpose: int, lengths: int, count: int) throws CompressError {
+    memset(table as *int8, 0, TABLE_ENTRIES * 4)
+    var perLength: list<int> = zeros(MAX_CODE_BITS + 2)
+    for symbol in range(count) {
+      perLength[at8(lengths + symbol)] += 1
+    }
+    let used = count - perLength[0]
+    perLength[0] = 0
+    if used == 0 {
+      if purpose == FOR_DISTANCES {
+        // A block of literals only.
+        return
+      }
+      throw CompressError("a Huffman code without symbols")
+    }
+    var longest = MAX_CODE_BITS
+    while perLength[longest] == 0 {
+      longest -= 1
+    }
+    // How many codes of each length are left.
+    var left = 1
+    for length in range(1, MAX_CODE_BITS + 1) {
+      left = left * 2 - perLength[length]
+      if left < 0 {
+        throw CompressError("a Huffman code with too many symbols")
+      }
+    }
+    if left > 0 and (purpose == FOR_CODE_LENGTHS or used != 1 or longest != 1) {
+      throw CompressError("an incomplete Huffman code")
+    }
+    // The first code of each length.
+    var codes: list<int> = zeros(MAX_CODE_BITS + 2)
+    var code = 0
+    for length in range(1, MAX_CODE_BITS + 1) {
+      code = code + perLength[length - 1] << 1
+      codes[length] = code
+    }
+    // The second tables, by the value of the first `bits` bits: where each starts, 0 for none yet.
+    let mask = (1 << bits) - 1
+    var free = 1 << bits
+    for symbol in range(count) {
+      let length = at8(lengths + symbol)
+      if length == 0 {
+        continue
+      }
+      let entry = entryFor(purpose, symbol)
+      let bitsFirst = reversed(codes[length], length)
+      codes[length] += 1
+      if entry < 0 {
+        // A symbol that means nothing: only an error where it is used.
+        continue
+      }
+      if length <= bits {
+        var at = bitsFirst
+        while at <= mask {
+          put32(table, at, entry | length)
+          at += 1 << length
+        }
+        continue
+      }
+      let prefix = bitsFirst & mask
+      if at32(table, prefix) == 0 {
+        // As wide as the longest code with this prefix may be.
+        put32(table, prefix, free << 16 | KIND_TABLE << 9 | longest - bits << 5 | bits)
+        free += 1 << longest - bits
+        if free > TABLE_ENTRIES {
+          throw CompressError("a Huffman code with too many long codes")
+        }
+      }
+      let second = shiftRight(at32(table, prefix), 16)
+      var at = bitsFirst >> bits
+      while at < 1 << longest - bits {
+        put32(table, second + at, entry | length - bits)
+        at += 1 << length - bits
+      }
+    }
+  }
+  func readDynamicTables() throws CompressError {
+    let literals = self.bits(5) + 257
+    let distances = self.bits(5) + 1
+    let codeLengths = self.bits(4) + 4
+    if literals > 286 or distances > 30 {
+      throw CompressError("a block with too many symbols")
+    }
+    memset(self.lengths as *int8, 0, 19)
+    for i in range(codeLengths) {
+      put8(self.lengths + at16(CODE_LENGTH_ORDER, i), self.bits(3))
+    }
+    try self.build(self.literals, CODE_LENGTH_BITS, FOR_CODE_LENGTHS, self.lengths, 19)
+    let total = literals + distances
+    var i = 0
+    while i < total {
+      self.fill()
+      let entry = at32(self.literals, self.buffer & (1 << CODE_LENGTH_BITS) - 1)
+      let used = entry & 31
+      if used == 0 {
+        throw CompressError("a Huffman code that does not exist")
+      }
+      self.bits(used)
+      let symbol = entry >> 16
+      if symbol < 16 {
+        put8(self.lengths + i, symbol)
+        i += 1
+        continue
+      }
+      var value = 0
+      var times = 0
+      if symbol == 16 {
+        if i == 0 {
+          throw CompressError("a repeated length without one before it")
+        }
+        value = at8(self.lengths + i - 1)
+        times = 3 + self.bits(2)
+      } else if symbol == 17 {
+        times = 3 + self.bits(3)
+      } else {
+        times = 11 + self.bits(7)
+      }
+      if i + times > total {
+        throw CompressError("a block with too many symbols")
+      }
+      memset((self.lengths + i) as *int8, value as int32, times)
+      i += times
+    }
+    if self.isPastEnd() {
+      throw CompressError("the compressed data ends too early")
+    }
+    if at8(self.lengths + END_OF_BLOCK) == 0 {
+      throw CompressError("a block that cannot end")
+    }
+    try self.build(self.literals, LITERAL_BITS, FOR_LITERALS, self.lengths, literals)
+    try self.build(self.distances, DISTANCE_BITS, FOR_DISTANCES, self.lengths + literals, distances)
+    self.fixedTables = false
+  }
+  func useFixedTables() throws CompressError {
+    if self.fixedTables {
+      return
+    }
+    memset(self.lengths as *int8, 8, 144)
+    memset((self.lengths + 144) as *int8, 9, 112)
+    memset((self.lengths + 256) as *int8, 7, 24)
+    memset((self.lengths + 280) as *int8, 8, 8)
+    try self.build(self.literals, LITERAL_BITS, FOR_LITERALS, self.lengths, 288)
+    memset(self.lengths as *int8, 5, 32)
+    try self.build(self.distances, DISTANCE_BITS, FOR_DISTANCES, self.lengths, 32)
+    self.fixedTables = true
+  }
+  func readStored() throws CompressError {
+    try self.alignToByte()
+    if self.end - self.next < 4 {
+      throw CompressError("the compressed data ends too early")
+    }
+    let length = at8(self.next) | at8(self.next + 1) << 8
+    let check = at8(self.next + 2) | at8(self.next + 3) << 8
+    if length != check ^ 0xffff {
+      throw CompressError("a stored block with a damaged length")
+    }
+    self.next += 4
+    if self.end - self.next < length {
+      throw CompressError("the compressed data ends too early")
+    }
+    try self.checkLimit(self.length + length)
+    self.reserve(length)
+    memcpy((self.out + self.length) as *int8, self.next as *int8, length)
+    self.next += length
+    self.length += length
+  }
+  func readCompressed() throws CompressError {
+    let literals = self.literals
+    let distances = self.distances
+    let literalMask = (1 << LITERAL_BITS) - 1
+    let distanceMask = (1 << DISTANCE_BITS) - 1
+    // Locals while the loop runs; `self` has them wherever something else is called.
+    var buffer = self.buffer
+    var held = self.held
+    var next = self.next
+    var at = self.out + self.length
+    var stop = self.out + self.capacity - 1024
+    let last = self.end - 8
+    while true {
+      if next <= last {
+        buffer = buffer | word(next) << held
+        next += 63 - held >> 3
+        held = held | 56
+      } else {
+        self.buffer = buffer
+        self.held = held
+        self.next = next
+        self.fillSlowly()
+        buffer = self.buffer
+        held = self.held
+        next = self.next
+        if self.isPastEnd() {
+          throw CompressError("the compressed data ends too early")
+        }
+      }
+      if at > stop {
+        self.length = at - self.out
+        try self.checkLimit(self.length)
+        self.reserve(1024)
+        at = self.out + self.length
+        stop = self.out + self.capacity - 1024
+      }
+      var entry = at32(literals, buffer & literalMask)
+      // Up to three literals for one filling of the buffer: 45 bits, and 11 to look at.
+      if entry >> 9 & 7 == KIND_LITERAL {
+        put8(at, entry >> 16)
+        at += 1
+        buffer = shiftRight(buffer, entry & 31)
+        held -= entry & 31
+        entry = at32(literals, buffer & literalMask)
+        if entry >> 9 & 7 == KIND_LITERAL {
+          put8(at, entry >> 16)
+          at += 1
+          buffer = shiftRight(buffer, entry & 31)
+          held -= entry & 31
+          entry = at32(literals, buffer & literalMask)
+          if entry >> 9 & 7 == KIND_LITERAL {
+            put8(at, entry >> 16)
+            at += 1
+            buffer = shiftRight(buffer, entry & 31)
+            held -= entry & 31
+          }
+          continue
+        }
+        if held < 48 {
+          // Not enough for a length and a distance.
+          continue
+        }
+      }
+      if entry >> 9 & 7 == KIND_TABLE {
+        buffer = shiftRight(buffer, LITERAL_BITS)
+        held -= LITERAL_BITS
+        entry = at32(literals, (entry >> 16) + (buffer & (1 << (entry >> 5 & 15)) - 1))
+        if entry >> 9 & 7 == KIND_LITERAL {
+          put8(at, entry >> 16)
+          at += 1
+          buffer = shiftRight(buffer, entry & 31)
+          held -= entry & 31
+          continue
+        }
+      }
+      let used = entry & 31
+      if used == 0 {
+        throw CompressError("a Huffman code that does not exist")
+      }
+      buffer = shiftRight(buffer, used)
+      held -= used
+      if entry >> 9 & 7 == KIND_END {
+        break
+      }
+      let lengthBits = entry >> 5 & 15
+      let length = (entry >> 16) + (buffer & (1 << lengthBits) - 1)
+      buffer = shiftRight(buffer, lengthBits)
+      held -= lengthBits
+      var far = at32(distances, buffer & distanceMask)
+      if far >> 9 & 7 == KIND_TABLE {
+        buffer = shiftRight(buffer, DISTANCE_BITS)
+        held -= DISTANCE_BITS
+        far = at32(distances, (far >> 16) + (buffer & (1 << (far >> 5 & 15)) - 1))
+      }
+      let farUsed = far & 31
+      if farUsed == 0 {
+        throw CompressError("a Huffman code that does not exist")
+      }
+      buffer = shiftRight(buffer, farUsed)
+      held -= farUsed
+      let farBits = far >> 5 & 15
+      let distance = (far >> 16) + (buffer & (1 << farBits) - 1)
+      buffer = shiftRight(buffer, farBits)
+      held -= farBits
+      if distance > at - self.out - self.start {
+        throw CompressError("a match that starts before the data")
+      }
+      let until = at + length
+      var source = at - distance
+      if distance >= 8 {
+        // Whole words, up to seven bytes too many: the output has room for them.
+        while at < until {
+          putWord(at, word(source))
+          at += 8
+          source += 8
+        }
+      } else {
+        while at < until {
+          put8(at, at8(source))
+          at += 1
+          source += 1
+        }
+      }
+      at = until
+    }
+    self.buffer = buffer
+    self.held = held
+    self.next = next
+    self.length = at - self.out
+    if self.isPastEnd() {
+      throw CompressError("the compressed data ends too early")
+    }
+    try self.checkLimit(self.length)
+  }
+  // One DEFLATE stream, to its end.
+  func run() throws CompressError {
+    self.start = self.length
+    var isLast = false
+    while not isLast {
+      isLast = self.bits(1) == 1
+      let kind = self.bits(2)
+      if kind == 0 {
+        try self.readStored()
+      } else if kind == 1 {
+        try self.useFixedTables()
+        try self.readCompressed()
+      } else if kind == 2 {
+        try self.readDynamicTables()
+        try self.readCompressed()
+      } else {
+        throw CompressError("a block of an unknown kind")
+      }
+    }
+    try self.alignToByte()
+  }
+}
+
+// Compressing.
+//
+// The input is turned into tokens, each a literal or a match with earlier input (found through
+// chains of positions whose next four bytes have the same hash), and every TOKENS of them become a
+// block, written in whichever form is shortest: stored, with the fixed codes, or with its own.
+let TOKENS = 32768
+let HASH_BITS = 15
+let MIN_MATCH = 4
+let MATCH_FLAG = 1 << 31
+// Matches are found within this much input at a time, so that positions fit in 32 bits.
+let SEGMENT = 1 << 30
+// How hard each level looks for matches: how many earlier positions it tries, the length it is
+// content with, and up to which length it looks whether the next position has a longer one.
+let CHAIN = tableOf([0, 4, 8, 16, 24, 48, 96, 256, 1024, 4096])
+let NICE = tableOf([0, 16, 32, 64, 48, 96, 128, 200, 258, 258])
+let LAZY = tableOf([0, 0, 0, 0, 8, 16, 32, 64, 128, 258])
+
+@inline
+func hashAt(address: int) -> int {
+  return ((word(address) & 0xffffffff) * 0x9e3779b1 & 0xffffffff) >> 32 - HASH_BITS
+}
+
+// How many bytes at `a` and `b` (before it) are the same, at most `most`.
+@inline
+func sameBytes(a: int, b: int, most: int) -> int {
+  var same = 0
+  while same + 8 <= most {
+    let different = word(a + same) ^ word(b + same)
+    if different != 0 {
+      return same + (__swiss_ctz(different) >> 3)
+    }
+    same += 8
+  }
+  while same < most and at8(a + same) == at8(b + same) {
+    same += 1
+  }
+  return same
+}
+
+@inline
+func distanceCode(distance: int) -> int {
+  if distance <= 4 {
+    return distance - 1
+  }
+  // Two codes for each power of two.
+  let value = distance - 1
+  var top = 2
+  while value >> top + 1 != 0 {
+    top += 1
+  }
+  return top * 2 + (value >> top - 1 & 1)
+}
+
+func makeLengthCodes() -> int {
+  // By length - 3: the code - 257.
+  let table = malloc(512) as int
+  for code in range(29) {
+    let first = at16(LENGTH_BASE, code)
+    for length in range(first, first + (1 << at16(LENGTH_EXTRA, code))) {
+      if length <= MAX_MATCH {
+        put16(table, length - 3, code)
+      }
+    }
+  }
+  // 258 has a code without extra bits.
+  put16(table, 255, 28)
+  return table
+}
+
+func makeDistanceCodes() -> int {
+  // By distance - 1 below 256, then by (distance - 1) >> 7.
+  let table = malloc(1024) as int
+  for i in range(256) {
+    put16(table, i, distanceCode(i + 1))
+    put16(table, 256 + i, distanceCode((i << 7) + 1))
+  }
+  return table
+}
+let LENGTH_CODES = makeLengthCodes()
+let DISTANCE_CODES = makeDistanceCodes()
+
+@inline
+func codeOfDistance(distance: int) -> int {
+  if distance <= 256 {
+    return at16(DISTANCE_CODES, distance - 1)
+  }
+  return at16(DISTANCE_CODES, 256 + (distance - 1 >> 7))
+}
+
+// A Huffman code being made: how often each symbol occurs, then the code and its length.
+class Code {
+  let count: int
+  let uses: int
+  let codes: int
+  let lengths: int
+
+  func new(count: int) {
+    self.count = count
+    self.uses = calloc(count, 4) as int
+    self.codes = calloc(count, 2) as int
+    self.lengths = calloc(count, 2) as int
+  }
+  func deinit() {
+    free(self.uses as *int8)
+    free(self.codes as *int8)
+    free(self.lengths as *int8)
+  }
+  func clear() {
+    memset(self.uses as *int8, 0, self.count * 4)
+  }
+  @inline
+  func use(symbol: int) {
+    put32(self.uses, symbol, at32(self.uses, symbol) + 1)
+  }
+  @inline
+  func length(symbol: int) -> int {
+    return at16(self.lengths, symbol)
+  }
+  // The shortest code with no code longer than `longest` bits.
+  func make(longest: int) {
+    memset(self.lengths as *int8, 0, self.count * 2)
+    // Used symbols by how often they are, rarest first: (uses << 16 | symbol).
+    var order: list<int> = []
+    for symbol in range(self.count) {
+      let uses = at32(self.uses, symbol)
+      if uses > 0 {
+        order.push(uses << 16 | symbol)
+      }
+    }
+    if order.len() == 0 {
+      return
+    }
+    if order.len() == 1 {
+      // One bit, though nothing has to be told apart.
+      put16(self.lengths, order[0] & 0xffff, 1)
+      self.assign()
+      return
+    }
+    order.sort()
+    // Two queues: symbols, and the trees made of the two rarest of either, which come out rarest
+    // first too. `parents` holds each tree node's parent; trees come after the symbols.
+    let n = order.len()
+    var weights: list<int> = []
+    var parents: list<int> = zeros(2 * n - 1)
+    for item in order {
+      weights.push(item >> 16)
+    }
+    var symbol = 0
+    var tree = n
+    for node in range(n, 2 * n - 1) {
+      var weight = 0
+      for _ in range(2) {
+        var rarest = tree
+        if symbol < n and (tree >= node or weights[symbol] <= weights[tree]) {
+          rarest = symbol
+          symbol += 1
+        } else {
+          tree += 1
+        }
+        weight += weights[rarest]
+        parents[rarest] = node
+      }
+      weights.push(weight)
+    }
+    // Depths, from the root down; then how many symbols there are of each length.
+    var depths: list<int> = zeros(2 * n - 1)
+    var perLength: list<int> = zeros(longest + 1)
+    var node = 2 * n - 3
+    while node >= 0 {
+      depths[node] = depths[parents[node]] + 1
+      if node < n {
+        if depths[node] > longest {
+          perLength[longest] += 1
+        } else {
+          perLength[depths[node]] += 1
+        }
+      }
+      node -= 1
+    }
+    // Codes that were cut to `longest` bits take more than there is: a shorter code becomes two
+    // codes a bit longer, one of them for a code of `longest` bits, until everything fits.
+    var taken = 0
+    for length in range(1, longest + 1) {
+      taken += perLength[length] << longest - length
+    }
+    while taken > 1 << longest {
+      perLength[longest] -= 1
+      var length = longest - 1
+      while perLength[length] == 0 {
+        length -= 1
+      }
+      perLength[length] -= 1
+      perLength[length + 1] += 2
+      taken -= 1
+    }
+    // The rarest symbols get the longest codes.
+    var next = 0
+    var length = longest
+    while length > 0 {
+      for _ in range(perLength[length]) {
+        put16(self.lengths, order[next] & 0xffff, length)
+        next += 1
+      }
+      length -= 1
+    }
+    self.assign()
+  }
+  // The code each length gives its symbols, first bit first.
+  func assign() {
+    var perLength: list<int> = zeros(MAX_CODE_BITS + 1)
+    for symbol in range(self.count) {
+      perLength[self.length(symbol)] += 1
+    }
+    perLength[0] = 0
+    var next: list<int> = zeros(MAX_CODE_BITS + 1)
+    var code = 0
+    for length in range(1, MAX_CODE_BITS + 1) {
+      code = code + perLength[length - 1] << 1
+      next[length] = code
+    }
+    for symbol in range(self.count) {
+      let length = self.length(symbol)
+      if length > 0 {
+        put16(self.codes, symbol, reversed(next[length], length))
+        next[length] += 1
+      }
+    }
+  }
+}
+
+func fixedLiterals() -> Code {
+  let code = Code(288)
+  for symbol in range(288) {
+    var length = 8
+    if symbol >= 144 and symbol < 256 {
+      length = 9
+    } else if symbol >= 256 and symbol < 280 {
+      length = 7
+    }
+    put16(code.lengths, symbol, length)
+  }
+  code.assign()
+  return code
+}
+
+func fixedDistances() -> Code {
+  let code = Code(30)
+  for symbol in range(30) {
+    put16(code.lengths, symbol, 5)
+  }
+  code.assign()
+  return code
+}
+
+class Deflater {
+  // The output, malloc's, and bits not written to it yet.
+  var out: int
+  var length: int = 0
+  var capacity: int
+  var buffer: int = 0
+  var held: int = 0
+  let tokens: int
+  var tokenCount: int = 0
+  let literals: Code = Code(286)
+  let distances: Code = Code(30)
+
+  func new(expected: int) {
+    self.capacity = expected + 1024
+    self.out = malloc(self.capacity) as int
+    self.tokens = malloc(TOKENS * 4) as int
+  }
+  func deinit() {
+    free(self.out as *int8)
+    free(self.tokens as *int8)
+  }
+  func take() -> str {
+    let buffer = realloc(self.out as *int8, self.length + 1)
+    self.out = 0
+    put8(buffer as int + self.length, 0)
+    return str.__adopt(buffer as cstr, self.length)
+  }
+  func reserve(more: int) {
+    if self.length + more + 16 > self.capacity {
+      self.capacity = self.capacity * 2 + more + 16
+      self.out = realloc(self.out as *int8, self.capacity) as int
+    }
+  }
+  func byte(value: int) {
+    self.reserve(1)
+    put8(self.out + self.length, value)
+    self.length += 1
+  }
+  // Writes `count` bits (at most 32), of which there is room for in the output.
+  @inline
+  func bits(value: int, count: int) {
+    self.buffer = self.buffer | value << self.held
+    self.held += count
+    if self.held >= 32 {
+      putWord(self.out + self.length, self.buffer)
+      self.length += 4
+      self.buffer = shiftRight(self.buffer, 32)
+      self.held -= 32
+    }
+  }
+  func alignToByte() {
+    self.reserve(8)
+    putWord(self.out + self.length, self.buffer)
+    self.length += (self.held + 7) / 8
+    self.buffer = 0
+    self.held = 0
+  }
+  // `length` bytes as they are, in as many blocks as that takes.
+  func writeStored(source: int, length: int, isLast: bool) {
+    var at = source
+    var left = length
+    while true {
+      var part = left
+      if part > 65535 {
+        part = 65535
+      }
+      left -= part
+      self.reserve(part + 16)
+      if isLast and left == 0 {
+        self.bits(1, 3)
+      } else {
+        self.bits(0, 3)
+      }
+      self.alignToByte()
+      self.reserve(part + 16)
+      self.bits(part, 16)
+      self.bits(part ^ 0xffff, 16)
+      memcpy((self.out + self.length) as *int8, at as *int8, part)
+      self.length += part
+      at += part
+      if left == 0 {
+        break
+      }
+    }
+  }
+  // How many bits the tokens take with these codes, without the codes themselves.
+  func costOf(literals: Code, distances: Code) -> int {
+    var cost = 0
+    for symbol in range(286) {
+      let uses = at32(self.literals.uses, symbol)
+      cost += uses * literals.length(symbol)
+      if symbol > END_OF_BLOCK {
+        cost += uses * at16(LENGTH_EXTRA, symbol - 257)
+      }
+    }
+    for symbol in range(30) {
+      cost += at32(self.distances.uses, symbol)
+        * (distances.length(symbol) + at16(DISTANCE_EXTRA, symbol))
+    }
+    return cost
+  }
+  // The block of the tokens so far, which stand for the `length` bytes at `from`.
+  func writeBlock(source: int, length: int, isLast: bool) {
+    self.literals.use(END_OF_BLOCK)
+    self.literals.make(MAX_CODE_BITS)
+    self.distances.make(MAX_CODE_BITS)
+    // The lengths of both codes, one after the other, with runs shortened: (symbol, extra) pairs.
+    var literalCount = 286
+    while literalCount > 257 and self.literals.length(literalCount - 1) == 0 {
+      literalCount -= 1
+    }
+    var distanceCount = 30
+    while distanceCount > 1 and self.distances.length(distanceCount - 1) == 0 {
+      distanceCount -= 1
+    }
+    var all: list<int> = []
+    for symbol in range(literalCount) {
+      all.push(self.literals.length(symbol))
+    }
+    for symbol in range(distanceCount) {
+      all.push(self.distances.length(symbol))
+    }
+    let lengthCode = Code(19)
+    var runs: list<int> = []
+    var i = 0
+    while i < all.len() {
+      let value = all[i]
+      var run = 1
+      while i + run < all.len() and all[i + run] == value {
+        run += 1
+      }
+      i += run
+      if value != 0 {
+        runs.push(value)
+        lengthCode.use(value)
+        run -= 1
+      }
+      while run >= 3 {
+        var part = run
+        var symbol = 16
+        var least = 3
+        if value != 0 {
+          if part > 6 {
+            part = 6
+          }
+        } else if part <= 10 {
+          symbol = 17
+        } else {
+          symbol = 18
+          least = 11
+          if part > 138 {
+            part = 138
+          }
+        }
+        runs.push(symbol | part - least << 8)
+        lengthCode.use(symbol)
+        run -= part
+      }
+      for _ in range(run) {
+        runs.push(value)
+        lengthCode.use(value)
+      }
+    }
+    lengthCode.make(7)
+    var orderCount = 19
+    while orderCount > 4 and lengthCode.length(at16(CODE_LENGTH_ORDER, orderCount - 1)) == 0 {
+      orderCount -= 1
+    }
+    var own = 14 + 3 * orderCount + self.costOf(self.literals, self.distances)
+    for run in runs {
+      let symbol = run & 255
+      own += lengthCode.length(symbol)
+      if symbol == 16 {
+        own += 2
+      } else if symbol == 17 {
+        own += 3
+      } else if symbol == 18 {
+        own += 7
+      }
+    }
+    let fixed = self.costOf(FIXED_LITERALS, FIXED_DISTANCES)
+    var last = 0
+    if isLast {
+      last = 1
+    }
+    if (length + 5 + 5 * (length / 65535)) * 8 <= min(own, fixed) {
+      self.writeStored(source, length, isLast)
+    } else if fixed <= own {
+      self.reserve(fixed / 8 + 32)
+      self.bits(last | 1 << 1, 3)
+      self.writeTokens(FIXED_LITERALS, FIXED_DISTANCES)
+    } else {
+      self.reserve(own / 8 + 32)
+      self.bits(last | 2 << 1, 3)
+      self.bits(literalCount - 257, 5)
+      self.bits(distanceCount - 1, 5)
+      self.bits(orderCount - 4, 4)
+      for j in range(orderCount) {
+        self.bits(lengthCode.length(at16(CODE_LENGTH_ORDER, j)), 3)
+      }
+      for run in runs {
+        let symbol = run & 255
+        self.bits(at16(lengthCode.codes, symbol), lengthCode.length(symbol))
+        if symbol == 16 {
+          self.bits(run >> 8, 2)
+        } else if symbol == 17 {
+          self.bits(run >> 8, 3)
+        } else if symbol == 18 {
+          self.bits(run >> 8, 7)
+        }
+      }
+      self.writeTokens(self.literals, self.distances)
+    }
+    self.tokenCount = 0
+    self.literals.clear()
+    self.distances.clear()
+  }
+  func writeTokens(literals: Code, distances: Code) {
+    let literalCodes = literals.codes
+    let literalLengths = literals.lengths
+    let distanceCodes = distances.codes
+    let distanceLengths = distances.lengths
+    var buffer = self.buffer
+    var held = self.held
+    var at = self.out + self.length
+    for i in range(self.tokenCount) {
+      let token = at32(self.tokens, i)
+      if token & MATCH_FLAG == 0 {
+        buffer = buffer | at16(literalCodes, token) << held
+        held += at16(literalLengths, token)
+      } else {
+        let length = token >> 16 & 255
+        let code = at16(LENGTH_CODES, length)
+        buffer = buffer | at16(literalCodes, code + 257) << held
+        held += at16(literalLengths, code + 257)
+        buffer = buffer | length + 3 - at16(LENGTH_BASE, code) << held
+        held += at16(LENGTH_EXTRA, code)
+        if held >= 32 {
+          putWord(at, buffer)
+          at += 4
+          buffer = shiftRight(buffer, 32)
+          held -= 32
+        }
+        let distance = (token & 0xffff) + 1
+        let far = codeOfDistance(distance)
+        buffer = buffer | at16(distanceCodes, far) << held
+        held += at16(distanceLengths, far)
+        buffer = buffer | distance - at16(DISTANCE_BASE, far) << held
+        held += at16(DISTANCE_EXTRA, far)
+      }
+      if held >= 32 {
+        putWord(at, buffer)
+        at += 4
+        buffer = shiftRight(buffer, 32)
+        held -= 32
+      }
+    }
+    self.buffer = buffer
+    self.held = held
+    self.length = at - self.out
+    self.bits(at16(literalCodes, END_OF_BLOCK), at16(literalLengths, END_OF_BLOCK))
+  }
+  @inline
+  func literal(byte: int) {
+    put32(self.tokens, self.tokenCount, byte)
+    self.tokenCount += 1
+    self.literals.use(byte)
+  }
+  @inline
+  func match_(length: int, distance: int) {
+    put32(self.tokens, self.tokenCount, MATCH_FLAG | length - 3 << 16 | distance - 1)
+    self.tokenCount += 1
+    self.literals.use(257 + at16(LENGTH_CODES, length - 3))
+    self.distances.use(codeOfDistance(distance))
+  }
+  func run(data: int, length: int, level: int) {
+    if level == 0 or length == 0 {
+      self.writeStored(data, length, true)
+      self.alignToByte()
+      return
+    }
+    // The last position with each hash, and before each the previous one, all plus one: 0 is none.
+    let heads = malloc(4 << HASH_BITS) as int
+    let previous = malloc(4 * WINDOW) as int
+    var start = 0
+    while start < length {
+      let size = min(length - start, SEGMENT)
+      memset(heads as *int8, 0, 4 << HASH_BITS)
+      self.runSegment(data + start, size, level, heads, previous, start + size == length)
+      start += size
+    }
+    free(heads as *int8)
+    free(previous as *int8)
+    self.alignToByte()
+  }
+  func runSegment(data: int, length: int, level: int, heads: int, previous: int, isLast: bool) {
+    let chain = at16(CHAIN, level)
+    let nice = at16(NICE, level)
+    let lazy = at16(LAZY, level)
+    // Words are read at any position before this one.
+    let hashEnd = length - 8
+    let mask = WINDOW - 1
+    var blockStart = 0
+    var at = 0
+    // The match found one position earlier, when a longer one is looked for (0: none).
+    var heldLength = 0
+    var heldDistance = 0
+    // How long nothing was found for: data without matches is skimmed at the low levels.
+    var misses = 0
+    while at < length {
+      var bestLength = 0
+      var bestDistance = 0
+      if at < hashEnd {
+        let slot = hashAt(data + at)
+        var candidate = at32(heads, slot)
+        put32(previous, at & mask, candidate)
+        put32(heads, slot, at + 1)
+        if heldLength < lazy or heldLength == 0 {
+          let most = min(length - at, MAX_MATCH)
+          var tries = chain
+          if heldLength >= 16 {
+            tries = tries >> 2
+          }
+          bestLength = max(heldLength, MIN_MATCH - 1)
+          // A longer match has the byte after the best one too: most candidates end here.
+          var wanted = 0
+          if bestLength < most {
+            wanted = at8(data + at + bestLength)
+          }
+          while candidate > 0 and tries > 0 {
+            let source = candidate - 1
+            if at - source > WINDOW - 1 or bestLength >= most {
+              break
+            }
+            if at8(data + source + bestLength) == wanted {
+              let same = sameBytes(data + at, data + source, most)
+              if same > bestLength {
+                bestLength = same
+                bestDistance = at - source
+                if same >= nice or same >= most {
+                  break
+                }
+                wanted = at8(data + at + same)
+              }
+            }
+            candidate = at32(previous, source & mask)
+            tries -= 1
+          }
+          if bestDistance == 0 {
+            bestLength = 0
+          }
+        }
+      }
+      if heldLength > 0 {
+        if bestLength > heldLength {
+          // The match here is longer: the byte before it is a literal.
+          self.literal(at8(data + at - 1))
+          heldLength = bestLength
+          heldDistance = bestDistance
+          at += 1
+        } else {
+          self.match_(heldLength, heldDistance)
+          self.remember(data, at + 1, min(at - 1 + heldLength, hashEnd), heads, previous)
+          at += heldLength - 1
+          heldLength = 0
+        }
+      } else if bestLength >= MIN_MATCH {
+        misses = 0
+        if bestLength < lazy and at + 1 < hashEnd {
+          heldLength = bestLength
+          heldDistance = bestDistance
+          at += 1
+        } else {
+          self.match_(bestLength, bestDistance)
+          self.remember(data, at + 1, min(at + bestLength, hashEnd), heads, previous)
+          at += bestLength
+        }
+      } else {
+        self.literal(at8(data + at))
+        at += 1
+        misses += 1
+        if level < 4 and misses > 64 {
+          var skipped = min(misses >> 6, 16)
+          while skipped > 0 and at < length and self.tokenCount < TOKENS - 2 {
+            self.literal(at8(data + at))
+            at += 1
+            skipped -= 1
+          }
+        }
+      }
+      if self.tokenCount >= TOKENS - 2 {
+        var done = at
+        if heldLength > 0 {
+          // Its match starts one position back and belongs to the next block.
+          done -= 1
+        }
+        self.writeBlock(data + blockStart, done - blockStart, isLast and done == length)
+        blockStart = done
+      }
+    }
+    if heldLength > 0 {
+      self.match_(heldLength, heldDistance)
+    }
+    if blockStart < length {
+      self.writeBlock(data + blockStart, length - blockStart, isLast)
+    }
+  }
+  // Adds the positions from `first` to `last` (not included) to the chains.
+  @inline
+  func remember(data: int, first: int, last: int, heads: int, previous: int) {
+    var at = first
+    while at < last {
+      let slot = hashAt(data + at)
+      put32(previous, at & WINDOW - 1, at32(heads, slot))
+      put32(heads, slot, at + 1)
+      at += 1
+    }
+  }
+}
+
+func min(a: int, b: int) -> int {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+func max(a: int, b: int) -> int {
+  if a > b {
+    return a
+  }
+  return b
+}
+
+let FIXED_LITERALS = fixedLiterals()
+let FIXED_DISTANCES = fixedDistances()
+
+func adler32(data: str) -> int {
+  var a = 1
+  var b = 0
+  var at = data.cstr() as int
+  var left = data.len()
+  while left > 0 {
+    // As many as `b` can take before it overflows 32 bits.
+    let part = min(left, 5552)
+    for i in range(part) {
+      a += at8(at + i)
+      b += a
+    }
+    a = a % 65521
+    b = b % 65521
+    at += part
+    left -= part
+  }
+  return b << 16 | a
+}
+
+func checkedLevel(level: int) -> int {
+  return max(0, min(level, 9))
+}
+
+func startDeflater(data: str) -> Deflater {
+  return Deflater(data.len() / 2)
+}
+
+/**
+ * `data` as a raw DEFLATE stream, without a header or a checksum.
+ *
+ * @param level From 0 (not compressed) and 1 (fastest) to 9 (smallest).
+ */
+export func deflate(data: str, level: int = 6) -> str {
+  let out = startDeflater(data)
+  out.run(data.cstr() as int, data.len(), checkedLevel(level))
+  return out.take()
+}
+
+/**
+ * `data` in the gzip format: what the `gzip` command and `Content-Encoding: gzip` use.
+ *
+ * @param level From 0 (not compressed) and 1 (fastest) to 9 (smallest).
+ */
+export func gzip(data: str, level: int = 6) -> str {
+  let out = startDeflater(data)
+  // Magic, DEFLATE, no flags, no time, no hint, unknown system.
+  for byte in [31, 139, 8, 0, 0, 0, 0, 0, 0, 255] {
+    out.byte(byte)
+  }
+  out.run(data.cstr() as int, data.len(), checkedLevel(level))
+  out.reserve(8)
+  out.bits(hash.crc32(data) & 0xffffffff, 32)
+  out.bits(data.len() & 0xffffffff, 32)
+  return out.take()
+}
+
+/**
+ * `data` in the zlib format: what PNG and `Content-Encoding: deflate` use.
+ *
+ * @param level From 0 (not compressed) and 1 (fastest) to 9 (smallest).
+ */
+export func zlib(data: str, level: int = 6) -> str {
+  let out = startDeflater(data)
+  out.byte(0x78)
+  out.byte(0x9c)
+  out.run(data.cstr() as int, data.len(), checkedLevel(level))
+  let check = adler32(data)
+  for shift in [24, 16, 8, 0] {
+    out.byte(check >> shift & 255)
+  }
+  return out.take()
+}
+
+func startInflater(data: str, limit: int) -> Inflater {
+  let start = data.cstr() as int
+  return Inflater(start, start + data.len(), data.len() * 3, limit)
+}
+
+/**
+ * The data a raw DEFLATE stream stands for.
+ *
+ * @param limit Data that takes more bytes than this is an error (-1: no limit). Set it for data
+ *   from elsewhere: a few kilobytes can stand for gigabytes.
+ */
+export func inflate(data: str, limit: int = -1) throws CompressError -> str {
+  let stream = startInflater(data, limit)
+  try stream.run()
+  if stream.next != stream.end {
+    throw CompressError("there is more after the compressed data")
+  }
+  return stream.take()
+}
+
+/**
+ * The data in gzip's format stands for: one member, or several one after the other, as `gzip` and
+ * `cat` make them.
+ *
+ * @param limit Data that takes more bytes than this is an error (-1: no limit). Set it for data
+ *   from elsewhere: a few kilobytes can stand for gigabytes.
+ */
+export func gunzip(data: str, limit: int = -1) throws CompressError -> str {
+  let stream = startInflater(data, limit)
+  try readGzipHeader(stream)
+  while true {
+    let source = stream.length
+    try stream.run()
+    if stream.end - stream.next < 8 {
+      throw CompressError("the compressed data ends too early")
+    }
+    let made = stream.length - source
+    let check = word(stream.next)
+    if hash.__crc32At((stream.out + source) as cstr, made) != check & 0xffffffff {
+      throw CompressError("the data does not match its checksum")
+    }
+    if made & 0xffffffff != shiftRight(check, 32) {
+      throw CompressError("the data does not have the length it should")
+    }
+    stream.next += 8
+    // Another member, or zeros that fill a block of a tape.
+    while stream.next < stream.end and at8(stream.next) == 0 {
+      stream.next += 1
+    }
+    if stream.next == stream.end {
+      break
+    }
+    try readGzipHeader(stream)
+  }
+  return stream.take()
+}
+
+func readGzipHeader(stream: Inflater) throws CompressError {
+  let start = stream.next
+  if stream.end - start < 2 or at8(start) != 31 or at8(start + 1) != 139 {
+    throw CompressError("not gzip data")
+  }
+  if stream.end - start < 18 {
+    throw CompressError("the compressed data ends too early")
+  }
+  if at8(start + 2) != 8 {
+    throw CompressError("gzip data with an unknown kind of compression")
+  }
+  let flags = at8(start + 3)
+  if flags & 0xe0 != 0 {
+    throw CompressError("gzip data with unknown flags")
+  }
+  var at = start + 10
+  if flags & 4 != 0 {
+    at += 2 + (at8(at) | at8(at + 1) << 8)
+  }
+  // A file name, then a comment, each ended by a 0.
+  for flag in [8, 16] {
+    if flags & flag != 0 {
+      while at < stream.end and at8(at) != 0 {
+        at += 1
+      }
+      at += 1
+    }
+  }
+  if flags & 2 != 0 {
+    at += 2
+  }
+  if at > stream.end {
+    throw CompressError("the compressed data ends too early")
+  }
+  stream.next = at
+}
+
+/**
+ * The data in zlib's format stands for.
+ *
+ * @param limit Data that takes more bytes than this is an error (-1: no limit). Set it for data
+ *   from elsewhere: a few kilobytes can stand for gigabytes.
+ */
+export func unzlib(data: str, limit: int = -1) throws CompressError -> str {
+  let stream = startInflater(data, limit)
+  if data.len() < 2 {
+    throw CompressError("not zlib data")
+  }
+  let method = data.byteAt(0)
+  let flags = data.byteAt(1)
+  if method & 15 != 8 or method >> 4 > 7 or (method << 8 | flags) % 31 != 0 {
+    throw CompressError("not zlib data")
+  }
+  if flags & 32 != 0 {
+    throw CompressError("zlib data that needs a dictionary")
+  }
+  stream.next += 2
+  try stream.run()
+  if stream.end - stream.next < 4 {
+    throw CompressError("the compressed data ends too early")
+  }
+  var check = 0
+  for _ in range(4) {
+    check = check << 8 | at8(stream.next)
+    stream.next += 1
+  }
+  if stream.next != stream.end {
+    throw CompressError("there is more after the compressed data")
+  }
+  let out = stream.take()
+  if adler32(out) != check {
+    throw CompressError("the data does not match its checksum")
+  }
+  return out
+}
