@@ -416,10 +416,11 @@ A cold `lesma run` of a one-line program takes ~10 ms: ~3 ms process spawn, ~2.5
 
 - **Lazy per-function compilation** (Swift, cg_clif): a debug build already drops everything `main` cannot reach before code generation (internalize + GlobalDCE) and the JIT prunes the stdlib's objects, so only code that is reachable but never executed would be saved, at the price of a stub on every call and objects that differ from `lesma compile`'s.
 - **A dylib for the stdlib** (Swift, Rust): at most the ~0.2 ms link of the prelude object, and JIT and AOT would no longer run the same code (weak definitions, type infos and static fields would resolve differently).
-- **A slab JITLink allocator** (`MapperJITLinkMemoryManager`): no change (0.31 vs 0.31 ms, 1.42 vs 1.43 ms for 7 objects); linking is graph construction, not `mmap`.
 - **Concurrent linking** (`LLJITBuilder::setNumCompileThreads`): 6.2 → 3.6 ms for 15 objects, but 0.42 → 0.50 ms for the usual 2.
 - **Warming up the backend on a second thread** while the front end runs (LLVM's first compile in a process costs ~0.7 ms more than its second): -0.5 ms inside the compiler for a one-line program, within noise end to end, and wasted work whenever the object cache hits.
 - **FastISel instead of GlobalISel at `-O0`** (AArch64): no measurable difference. **`_Exit` after a JIT run**: none either.
+
+Every object of a program is linked into one reserved region (`JIT_RESERVATION_BYTES`, LLVM's `MapperJITLinkMemoryManager`), not for speed (0.31 vs 0.31 ms, 1.42 vs 1.43 ms for 7 objects) but because the objects of a large program refer to each other's hidden symbols with 32-bit offsets: mapped one by one, two of them once lay on either side of the runtime's 64 GiB of pages ("out of range of Delta32 fixup"). To check it, interpose `mmap` and give small mappings hints far apart.
 
 What did pay was code generation on several threads, which was mostly serial (see step 7 of the pipeline).
 
