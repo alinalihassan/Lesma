@@ -104,6 +104,10 @@ auto LlvmTypeLayout::attachNonNullFacts(llvm::LoadInst* load, Type* cls, unsigne
   if (type != nullptr && type->is(BaseType::TY_ARRAY) && fields.size() == 1U) {
     bytes = typeAllocSize(getBufferStructType(type));
   }
+  attachObjectFacts(load, bytes);
+}
+
+auto LlvmTypeLayout::attachObjectFacts(llvm::LoadInst* load, std::uint64_t bytes) -> void {
   if (load == nullptr || bytes == 0U || !load->getType()->isPointerTy()) {
     return;
   }

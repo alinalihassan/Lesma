@@ -81,8 +81,17 @@ inline auto readU32Unaligned(const char* p) noexcept -> uint32_t {
 // instead of a call into the C library.
 inline void copyBytes(char* out, const char* in, size_t n) noexcept {
   if (n >= 8U) {
-    if (n > 32U) {
+    if (n > 64U) {
       std::memcpy(out, in, n);
+      return;
+    }
+    if (n > 32U) {
+      char head[32];
+      char tail[32];
+      std::memcpy(head, in, 32U);
+      std::memcpy(tail, in + n - 32U, 32U);
+      std::memcpy(out, head, 32U);
+      std::memcpy(out + n - 32U, tail, 32U);
       return;
     }
     if (n >= 16U) {
@@ -112,13 +121,25 @@ inline void copyBytes(char* out, const char* in, size_t n) noexcept {
   }
 }
 
+inline auto equal16(const char* a, const char* b) noexcept -> bool {
+  return ((readU64Unaligned(a) ^ readU64Unaligned(b)) |
+          (readU64Unaligned(a + 8) ^ readU64Unaligned(b + 8))) == 0U;
+}
+
 inline auto equalBytes(const char* a, const char* b, size_t n) noexcept -> bool {
   if (a == b) {
     return true;
   }
   if (n >= 8U) {
     if (n > 16U) {
-      return readU64Unaligned(a) == readU64Unaligned(b) && std::memcmp(a, b, n) == 0;
+      // Sixteen bytes at a time, the last of them ending where the text does. No call: one would
+      // make every caller save its registers, however short its strings are.
+      for (size_t at = 0U; at < n - 16U; at += 16U) {
+        if (!equal16(a + at, b + at)) {
+          return false;
+        }
+      }
+      return equal16(a + n - 16U, b + n - 16U);
     }
     return ((readU64Unaligned(a) ^ readU64Unaligned(b)) |
             (readU64Unaligned(a + n - 8U) ^ readU64Unaligned(b + n - 8U))) == 0U;
@@ -231,7 +252,7 @@ inline auto floatText(char* out, T x) noexcept -> int64_t {
     *at++ = '-';
   }
   auto copyDigits = [&](int from, int to) -> void {
-    std::memcpy(at, digits + from, static_cast<size_t>(to - from));
+    copyBytes(at, digits + from, static_cast<size_t>(to - from));
     at += to - from;
   };
   if (exponent < -4 || exponent >= 16) {
@@ -482,6 +503,26 @@ inline auto eightDigitValue(uint64_t& word) noexcept -> bool {
           (((word >> 16U) & 0x000000FF000000FFULL) * 0x0000271000000001ULL)) >>
          32U;
   return true;
+}
+
+// Whether the bytes before `p`, which are not the caller's, can be read: they lie in the same page
+// of memory. AddressSanitizer would object.
+inline auto canReadBefore(const char* p, size_t bytes) noexcept -> bool {
+#if defined(__SANITIZE_ADDRESS__)
+  return false;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+  return false;
+#endif
+#endif
+  return (reinterpret_cast<uintptr_t>(p) & 0xFFFU) >= bytes;
+}
+
+// The last `count` (0 to 8) bytes of a word of text, after as many '0's as make eight.
+inline auto keepLastDigits(uint64_t word, size_t count) noexcept -> uint64_t {
+  constexpr uint64_t ZEROS = 0x3030303030303030ULL;
+  const uint64_t kept = count == 0U ? 0U : ~uint64_t{0} << ((8U - count) * 8U);
+  return (word & kept) | (ZEROS & ~kept);
 }
 
 // --- Sorting strings ---
@@ -1107,15 +1148,23 @@ __attribute__((noinline)) static auto appendBytesSlow(void* str, const char* byt
 }
 
 auto __lesma_rt_str_append_bytes(void* str, const char* bytes, int64_t length) noexcept -> int32_t {
-  // The usual case, on its own: a few bytes onto a string that has a buffer with room for them.
-  const auto* hdr = reinterpret_cast<LesmaArcHeader*>(static_cast<char*>(str) -
-                                                      sizeof(LesmaArcHeader));
+  // The usual case, on its own: a few bytes onto a string that has room for them, in a buffer of
+  // its own or, while it is short, in its block.
+  constexpr size_t FIXED = sizeof(LesmaArcHeader) + sizeof(LesmaStrPayload);
+  char* const block = static_cast<char*>(str) - sizeof(LesmaArcHeader);
+  const auto* hdr = reinterpret_cast<const LesmaArcHeader*>(block);
   auto* s = static_cast<LesmaStrPayload*>(str);
   if (__atomic_load_n(&hdr->refCount, __ATOMIC_RELAXED) == 1 &&
-      hdr->destroyFn == &__lesma_rt_str_destroy_ext && static_cast<uint64_t>(length) <= 32U) {
+      static_cast<uint64_t>(length) <= 32U) {
+    size_t capacity = 0U;
+    if (hdr->destroyFn == &__lesma_rt_str_destroy_ext) {
+      capacity = *reinterpret_cast<const size_t*>(block + FIXED);
+    } else if (hdr->destroyFn == &__lesma_rt_str_destroy && lesma::rt::slabOwns(block)) {
+      capacity = lesma::rt::slabPageOf(block)->blockSize - FIXED;
+    }
     const auto n = static_cast<size_t>(length);
     const auto at = static_cast<size_t>(s->length);
-    if (at + n + 1U <= *reinterpret_cast<const size_t*>(s + 1)) {
+    if (at + n + 1U <= capacity) {
       char* const end = s->storage + at;
       copyBytes(end, bytes, n);
       end[n] = '\0';
@@ -1850,6 +1899,18 @@ auto __lesma_rt_parse_int(const char* s, int64_t len, int64_t* out) noexcept -> 
   }
   uint64_t value = 0U;
   bool tooBig = false;
+  // Up to 16 digits as two words that end where the text does, the bytes before it made zeros:
+  // no branch depends on how many there are.
+  if (const auto count = static_cast<size_t>(end - p); count <= 16U && canReadBefore(p, 16U)) {
+    const size_t inLow = count < 8U ? count : 8U;
+    uint64_t low = keepLastDigits(readU64Unaligned(end - 8), inLow);
+    uint64_t high = keepLastDigits(readU64Unaligned(end - 16), count - inLow);
+    if (!eightDigitValue(low) || !eightDigitValue(high)) {
+      return 0U;
+    }
+    value = high * 100000000U + low;
+    p = end;
+  }
   while (end - p >= 8) {
     uint64_t word = readU64Unaligned(p);
     if (!eightDigitValue(word)) {
@@ -1919,15 +1980,25 @@ auto __lesma_rt_parse_float(const char* s, int64_t len, double* out) noexcept ->
 // --- Fast 64-bit word string hash & Google Highway SIMD SwissTable kernels ---
 // Control byte encoding (Abseil SwissTable / Rust hashbrown):
 //   0x80      = EMPTY
-//   0x00..0x7F = H2(hash) = (uint64_t(hash) >> 57) & 0x7F (FULL)
+//   0x00..0x7F = the hash's tag (swissTag; FULL)
 constexpr uint8_t SWISS_EMPTY = 0x80U;
 constexpr int64_t SWISS_GROUP_WIDTH = 16;
 
-// The hash of an integer key, as `__hash` computes it inline (ProgramEmitter::emitHash): the high
-// and low halves of its 128-bit product with the golden ratio, xored (wyhash's "mum").
-inline auto swissIntHash(uint64_t x) noexcept -> uint64_t {
-  const __uint128_t prod = static_cast<__uint128_t>(x) * 0x9e3779b97f4a7c15ULL;
-  return static_cast<uint64_t>(prod) ^ static_cast<uint64_t>(prod >> 64U);
+// The hash of an integer key, as `__hash` computes it inline (ProgramEmitter::emitHash).
+inline auto swissIntHash(uint64_t x) noexcept -> uint64_t { return x * 0x9e3779b97f4a7c15ULL; }
+
+// Where a table of slotMask + 1 (a power of two) slots starts to look for a hash: at its top bits,
+// which every bit of an integer key reaches. Keys a fixed distance apart (ids, multiples of 8,
+// addresses) land evenly spread, in an order the CPU can fetch ahead.
+inline auto swissHome(uint64_t hash, int64_t slotMask) noexcept -> int64_t {
+  return static_cast<int64_t>(
+      hash >> static_cast<unsigned>(__builtin_clzll(static_cast<uint64_t>(slotMask))));
+}
+
+// The control byte of a full slot: the seven bits below those.
+inline auto swissTag(uint64_t hash, int64_t slotMask) noexcept -> uint8_t {
+  const auto shift = static_cast<unsigned>(__builtin_clzll(static_cast<uint64_t>(slotMask)));
+  return static_cast<uint8_t>((hash >> (shift - 7U)) & 0x7FU);
 }
 
 inline auto wyMix(uint64_t a, uint64_t b) noexcept -> uint64_t {
@@ -1998,8 +2069,8 @@ inline void swissSetCtrlMirror(uint8_t* ctrl, int64_t slotMask, int64_t pos, uin
 
 inline void swissInsertUnique(uint8_t* ctrl, int32_t* slots, int64_t slotMask, uint64_t hash,
                               int32_t entryIdx) noexcept {
-  const uint8_t h2 = static_cast<uint8_t>((hash >> 57U) & 0x7FU);
-  int64_t pos = static_cast<int64_t>(hash) & slotMask;
+  const uint8_t h2 = swissTag(hash, slotMask);
+  int64_t pos = swissHome(hash, slotMask);
   int64_t step = 0;
   for (;;) {
     if (const uint64_t empty = swissMatch(ctrl + pos, SWISS_EMPTY); empty != 0U) {
@@ -2033,7 +2104,11 @@ inline void swissResetBuffers(LesmaBufferPayload* ctrlBuf, LesmaBufferPayload* s
 }
 
 auto __lesma_rt_bytes_equal(const char* a, const char* b, int64_t len) noexcept -> uint8_t {
-  return equalBytes(a, b, static_cast<size_t>(len)) ? 1U : 0U;
+  const auto n = static_cast<size_t>(len);
+  if (n > 256U) {
+    return a == b || std::memcmp(a, b, n) == 0 ? 1U : 0U;
+  }
+  return equalBytes(a, b, n) ? 1U : 0U;
 }
 
 auto __lesma_rt_hash_bytes(const char* data, int64_t len) noexcept -> int64_t {
@@ -2052,8 +2127,8 @@ auto __lesma_rt_swiss_find_str(const uint8_t* ctrl, const int32_t* slots,
   const char* const needleData = needle->storage;
   const int64_t needleLen = needle->length;
   const uint64_t hash = hashBytesFast(needleData, needleLen);
-  const uint8_t h2 = static_cast<uint8_t>((hash >> 57U) & 0x7FU);
-  int64_t pos = static_cast<int64_t>(hash) & slotMask;
+  const uint8_t h2 = swissTag(hash, slotMask);
+  int64_t pos = swissHome(hash, slotMask);
   int64_t step = 0;
   for (;;) {
     uint64_t matches = swissMatch(ctrl + pos, h2);

@@ -1,0 +1,48 @@
+// Integer and float keys whose bits are far from random: a dict finds each of them, and none of
+// those it does not hold.
+
+func check(name: str, key: func(int) -> int) {
+  var found: dict<int, int> = {}
+  for i in range(2000) {
+    found[key(i)] = i
+  }
+  for i in range(2000) {
+    if found.get(key(i)) != i or found.has(key(i + 5000)) {
+      print("${name}: wrong at ${i}")
+      exit(1)
+    }
+  }
+  for i in range(0, 2000, 2) {
+    found.remove(key(i))
+  }
+  for i in range(2000) {
+    if found.has(key(i)) != (i % 2 == 1) {
+      print("${name}: wrong after removing, at ${i}")
+      exit(1)
+    }
+  }
+}
+
+check("consecutive", func(i: int) => i)
+check("negative", func(i: int) => -i)
+check("multiples of 8", func(i: int) => i * 8)
+check("multiples of 4096", func(i: int) => i * 4096)
+check("high bits", func(i: int) => i << 40)
+check("top bits", func(i: int) => i << 50)
+check("both halves", func(i: int) => i << 32 | i)
+check("multiples of the golden ratio", func(i: int) => i * 2654435761)
+
+var halves: dict<float, int> = {}
+for i in range(2000) {
+  halves[(i as float) / 2.0] = i
+}
+for i in range(2000) {
+  if halves.get((i as float) / 2.0) != i {
+    print("floats: wrong at ${i}")
+    exit(1)
+  }
+}
+if halves.get(-0.0) != 0 or halves.has(0.25) {
+  print("floats: zero")
+  exit(1)
+}

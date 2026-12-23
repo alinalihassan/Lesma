@@ -276,6 +276,10 @@ export class list<T> impl Iterable<T> {
     }
     return __buffer_get(self.storage, index)
   }
+  // Makes room for `count` elements in all, so that adding up to that many moves none.
+  func reserve(count: int) {
+    __buffer_reserve(self.storage, count)
+  }
   func clear() {
     __buffer_clear(self.storage)
   }
@@ -359,7 +363,14 @@ export class list<T> impl Iterable<T> {
       defer __buffer_set_len(out.storage, outLen)
       while i < n {
         let v = __buffer_get_unchecked(self.storage, i)
-        if try pred(v) {
+        if __is_plain(v) {
+          // Written either way and kept if wanted: there is no branch to guess wrong.
+          let keep = try pred(v)
+          __buffer_init_unchecked(out.storage, outLen, v)
+          if keep {
+            outLen += 1
+          }
+        } else if try pred(v) {
           __buffer_init_unchecked(out.storage, outLen, v)
           outLen += 1
         }
@@ -784,22 +795,29 @@ export class dict<K, V> impl Iterable<K> {
   private func present(i: int) -> bool {
     return self.dead == 0 or __buffer_get_unchecked(self.removedAt, i) == 0
   }
+  // Entry index of key in a dict without an index, or -1. Not part of its callers, which mostly
+  // look keys up in an index.
+  @noinline
+  private func scan(key: K) -> int {
+    let n = __buffer_len(self.keyBuf)
+    var i: int = 0
+    while i < n {
+      if __buffer_get_unchecked(self.keyBuf, i) == key {
+        return i
+      }
+      i += 1
+    }
+    return -1
+  }
   // Entry index of key, or -1.
   private func find(key: K) -> int {
     let n = __buffer_len(self.keyBuf)
     var found: int = -1
     if self.slotMask == 0 and (n < 8 or not __hashable(key)) {
-      var i: int = 0
-      while i < n {
-        if __buffer_get_unchecked(self.keyBuf, i) == key {
-          found = i
-          break
-        }
-        i += 1
-      }
+      found = self.scan(key)
     } else {
       if self.slotMask == 0 {
-        self.rebuildIndex(n, n)
+        self.rebuildIndex(n, __buffer_capacity(self.keyBuf))
       }
       found = __swiss_find_fast(self.ctrl, self.slots, self.keyBuf, self.slotMask, key)
       if found == -9223372036854775807 {
@@ -831,8 +849,8 @@ export class dict<K, V> impl Iterable<K> {
   // __swiss_find_fast's misses (the dict has an index).
   private func findSlot(key: K) -> int {
     let h = __hash(key)
-    let h2 = __swiss_hash_h2(h)
-    var pos: int = h & self.slotMask
+    let h2 = __swiss_tag(h, self.slotMask)
+    var pos: int = __swiss_home(h, self.slotMask)
     var step: int = 0
     while true {
       var matchMask: int = __swiss_match(self.ctrl, pos, h2)
@@ -879,8 +897,8 @@ export class dict<K, V> impl Iterable<K> {
   }
   private func insertSlot(key: K, entry: int) {
     let h = __hash(key)
-    let h2 = __swiss_hash_h2(h)
-    var pos: int = h & self.slotMask
+    let h2 = __swiss_tag(h, self.slotMask)
+    var pos: int = __swiss_home(h, self.slotMask)
     var step: int = 0
     while true {
       let emptyMask = __swiss_match(self.ctrl, pos, 128)
@@ -999,20 +1017,17 @@ export class dict<K, V> impl Iterable<K> {
     }
     if self.slotMask == 0 {
       if n < 8 or not __hashable(key) {
-        var i: int = 0
-        while i < n {
-          if __buffer_get_unchecked(self.keyBuf, i) == key {
-            __buffer_set_unchecked(self.valBuf, i, value)
-            return
-          }
-          i += 1
+        let at = self.scan(key)
+        if at >= 0 {
+          __buffer_set_unchecked(self.valBuf, at, value)
+          return
         }
         __buffer_push(self.keyBuf, key)
         __buffer_push(self.valBuf, value)
         self.version += 1
         return
       }
-      self.rebuildIndex(n, n)
+      self.rebuildIndex(n, __buffer_capacity(self.keyBuf))
     }
     let fast = __swiss_find_fast(self.ctrl, self.slots, self.keyBuf, self.slotMask, key)
     if fast != -9223372036854775807 {
@@ -1026,8 +1041,8 @@ export class dict<K, V> impl Iterable<K> {
       return
     }
     let h = __hash(key)
-    let h2 = __swiss_hash_h2(h)
-    var pos: int = h & self.slotMask
+    let h2 = __swiss_tag(h, self.slotMask)
+    var pos: int = __swiss_home(h, self.slotMask)
     var step: int = 0
     var emptySlot: int = 0
     while true {
@@ -1088,6 +1103,22 @@ export class dict<K, V> impl Iterable<K> {
       i += 1
     }
     return true
+  }
+  // Makes room for `count` entries in all, so that adding up to that many moves none. A dict too
+  // small to have an index gets one with room for them when it needs it.
+  func reserve(count: int) {
+    let live = self.len()
+    if count <= live {
+      return
+    }
+    if self.slotMask != 0 and count * 8 > (self.slotMask + 1) * 7 {
+      if self.dead > 0 {
+        self.compact()
+      }
+      self.rebuildIndex(live, count)
+    }
+    __buffer_reserve(self.keyBuf, count + self.dead)
+    __buffer_reserve(self.valBuf, count + self.dead)
   }
 
   /** Whether the dicts differ in some key or value. */
@@ -1182,15 +1213,11 @@ export class dict<K, V> impl Iterable<K> {
   // Removes key and returns its value (null when absent). The other entries keep their order.
   func remove(key: K) -> V? {
     if self.slotMask == 0 {
-      let n = __buffer_len(self.keyBuf)
-      var i: int = 0
-      while i < n {
-        if __buffer_get_unchecked(self.keyBuf, i) == key {
-          return self.removeShifting(i)
-        }
-        i += 1
+      let i = self.scan(key)
+      if i < 0 {
+        return null
       }
-      return null
+      return self.removeShifting(i)
     }
     let slot = self.findSlot(key)
     if slot < 0 {
@@ -1777,24 +1804,19 @@ export class str impl Iterable<str> {
     var out: list<str> = []
     let n = self.length
     var start: int = 0
-    var i: int = 0
-    while i < n {
-      if __cstr_byte_at(self.storage, i) == 10 as uint8 {
-        var end: int = i
-        if end > start and __cstr_byte_at(self.storage, end - 1) == 13 as uint8 {
-          end -= 1
-        }
-        out.push(str.copyOf(__cstr_offset(self.storage, start), end - start))
-        start = i + 1
+    while start < n {
+      let rest = __cstr_offset(self.storage, start)
+      let found: int = __str_find(rest, n - start, "\n".storage, 1)
+      var size = found
+      if found < 0 {
+        size = n - start
       }
-      i += 1
-    }
-    if start < n {
-      var end: int = n
-      if __cstr_byte_at(self.storage, end - 1) == 13 as uint8 {
-        end -= 1
+      let next = start + size + 1
+      if size > 0 and __cstr_byte_at(rest, size - 1) == 13 as uint8 {
+        size -= 1
       }
-      out.push(str.copyOf(__cstr_offset(self.storage, start), end - start))
+      out.push(str.copyOf(rest, size))
+      start = next
     }
     return out
   }

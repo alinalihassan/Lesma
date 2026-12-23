@@ -34,6 +34,7 @@ enum class IntrinsicId : std::uint8_t {
   BufferFindNumeric,
   BufferCountNumeric,
   BufferLen,
+  BufferCapacity, // how many elements fit without growing
   BufferCopy,
   BufferClear,
   BufferPush,
@@ -48,7 +49,8 @@ enum class IntrinsicId : std::uint8_t {
   SwissFindFast,
   SwissRebuildFast,
   SwissCtz,
-  SwissHashH2,
+  SwissHome, // the slot a hash starts at: (hash, slot mask)
+  SwissTag,  // its control byte: (hash, slot mask)
 
   // Target / ARC-str-allocating runtime bridges
   StrRtIsNative,
@@ -66,6 +68,7 @@ enum class IntrinsicId : std::uint8_t {
   // Type-directed hashing & diagnostics
   Hash,
   Hashable,
+  IsPlain, // whether values of the argument's type hold no counted references
   CallerLocation,
   Describe,
   ErrorTracePrint,
@@ -119,7 +122,7 @@ struct IntrinsicSpec {
   std::string_view name;
   IntrinsicId id;
   std::uint8_t arity;
-  std::array<IntrinsicParamKind, 7> params;
+  std::array<IntrinsicParamKind, 8> params;
   IntrinsicReturnKind ret;
   bool allowFromAsyncSyntax = false;
 };
@@ -128,7 +131,7 @@ namespace detail {
 using P = IntrinsicParamKind;
 using R = IntrinsicReturnKind;
 
-inline constexpr std::array<IntrinsicSpec, 58> INTRINSIC_SPECS = {{
+inline constexpr std::array<IntrinsicSpec, 61> INTRINSIC_SPECS = {{
     // Raw pointer / cstr
     {"__cstr_byte_at", IntrinsicId::CstrByteAt, 2, {P::Cstr, P::Int}, R::UInt8},
     {"__cstr_byte_set", IntrinsicId::CstrByteSet, 3, {P::Cstr, P::Int, P::Int8}, R::Void},
@@ -171,6 +174,7 @@ inline constexpr std::array<IntrinsicSpec, 58> INTRINSIC_SPECS = {{
     {"__buffer_find_numeric", IntrinsicId::BufferFindNumeric, 2, {P::Buffer, P::Any}, R::Int64},
     {"__buffer_count_numeric", IntrinsicId::BufferCountNumeric, 2, {P::Buffer, P::Any}, R::Int64},
     {"__buffer_len", IntrinsicId::BufferLen, 1, {P::Buffer}, R::Int64},
+    {"__buffer_capacity", IntrinsicId::BufferCapacity, 1, {P::Buffer}, R::Int64},
     {"__buffer_copy", IntrinsicId::BufferCopy, 1, {P::Buffer}, R::Buffer},
     {"__buffer_clear", IntrinsicId::BufferClear, 1, {P::Buffer}, R::Void},
     {"__buffer_push", IntrinsicId::BufferPush, 2, {P::Buffer, P::BufferElem}, R::Void},
@@ -197,7 +201,8 @@ inline constexpr std::array<IntrinsicSpec, 58> INTRINSIC_SPECS = {{
      {P::Buffer, P::Buffer, P::Buffer, P::Int, P::Int},
      R::Bool},
     {"__swiss_ctz", IntrinsicId::SwissCtz, 1, {P::Int}, R::Int64},
-    {"__swiss_hash_h2", IntrinsicId::SwissHashH2, 1, {P::Int}, R::Int64},
+    {"__swiss_home", IntrinsicId::SwissHome, 2, {P::Int, P::Int}, R::Int64},
+    {"__swiss_tag", IntrinsicId::SwissTag, 2, {P::Int, P::Int}, R::Int64},
 
     // Target / ARC-str-allocating runtime bridges
     {"__str_rt_is_native", IntrinsicId::StrRtIsNative, 0, {}, R::Bool},
@@ -223,6 +228,7 @@ inline constexpr std::array<IntrinsicSpec, 58> INTRINSIC_SPECS = {{
     // Type-directed hashing & diagnostics
     {"__hash", IntrinsicId::Hash, 1, {P::Any}, R::Int64},
     {"__hashable", IntrinsicId::Hashable, 1, {P::Any}, R::Bool},
+    {"__is_plain", IntrinsicId::IsPlain, 1, {P::Any}, R::Bool},
     {"__caller_location", IntrinsicId::CallerLocation, 0, {}, R::Str},
     {"__describe", IntrinsicId::Describe, 1, {P::Any}, R::Str},
     {"__error_trace_print", IntrinsicId::ErrorTracePrint, 0, {}, R::Void},

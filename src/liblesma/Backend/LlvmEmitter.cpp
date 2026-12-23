@@ -940,10 +940,13 @@ private:
         }
       } else if (local.isCaptureEnvSlot) {
         llvm::Type* const stored = captureStoredType(local);
-        builder.CreateStore(
-            builder.CreateLoad(stored, builder.CreateStructGEP(envType, cur.environment,
-                                                               local.captureIndex)),
-            cur.slots[id]);
+        auto* captured = builder.CreateLoad(
+            stored, builder.CreateStructGEP(envType, cur.environment, local.captureIndex));
+        if (local.isNonNull && !local.isBoxed) {
+          layout.attachObjectFacts(captured,
+                                   layout.dereferenceableBytes(local.type->getElementType()));
+        }
+        builder.CreateStore(captured, cur.slots[id]);
       }
     }
     emitBlock(irFn.entryBlock);
@@ -1460,6 +1463,7 @@ private:
     case IntrinsicId::BufferZeroed:
     case IntrinsicId::BufferData:
     case IntrinsicId::BufferLen:
+    case IntrinsicId::BufferCapacity:
     case IntrinsicId::BufferReserve:
     case IntrinsicId::BufferSetLen:
     case IntrinsicId::BufferGet:
@@ -1587,12 +1591,25 @@ private:
       return emitThreadSpawn(args[0]);
     case IntrinsicId::Hashable:
       return builder.getInt1(hashKind(argType(0)) != HashKind::None);
+    case IntrinsicId::IsPlain:
+      return builder.getInt1(!ir::isArcManagedType(argType(0)));
     case IntrinsicId::Hash:
       return emitHash(args[0], argType(0), span);
     case IntrinsicId::SwissCtz:
       return builder.CreateIntrinsic(llvm::Intrinsic::cttz, {i64}, {args[0], builder.getTrue()});
-    case IntrinsicId::SwissHashH2:
-      return builder.CreateAnd(builder.CreateLShr(args[0], 57), builder.getInt64(0x7F));
+    case IntrinsicId::SwissHome:
+    case IntrinsicId::SwissTag: {
+      // The hash's top bits, as many as number the slots, and the seven below them (the runtime's
+      // swissHome and swissTag).
+      llvm::Value* const shift =
+          builder.CreateIntrinsic(llvm::Intrinsic::ctlz, {i64}, {args[1], builder.getTrue()});
+      if (call.id == IntrinsicId::SwissHome) {
+        return builder.CreateLShr(args[0], shift);
+      }
+      return builder.CreateAnd(
+          builder.CreateLShr(args[0], builder.CreateSub(shift, builder.getInt64(7))),
+          builder.getInt64(0x7F));
+    }
     case IntrinsicId::SwissInit:
       builder.CreateCall(
           layout.runtimeFunc("__lesma_rt_swiss_init", builder.getVoidTy(), {ptr, ptr, i64}),
@@ -1639,14 +1656,19 @@ private:
       return nullptr;
     }
     case IntrinsicId::SwissFindFast: {
+      constexpr std::int64_t NOT_HANDLED = -9223372036854775807LL;
       Type* const keyType = argType(2)->getElementType();
       if (!targetIsWasm() && hashKind(keyType) == HashKind::String) {
-        return builder.CreateCall(
+        auto* found = builder.CreateCall(
             layout.runtimeFunc("__lesma_rt_swiss_find_str", i64, {ptr, ptr, ptr, i64, ptr}),
             {bufferData(0), bufferData(1), bufferData(2), args[3], args[4]});
+        // Never "not handled", so the stdlib's own loop goes.
+        llvm::APInt const none(64, static_cast<std::uint64_t>(NOT_HANDLED));
+        found->addRangeRetAttr(llvm::ConstantRange(none + 1, none));
+        return found;
       }
       // "Not handled": the stdlib's own loop runs.
-      return builder.getInt64(-9223372036854775807LL);
+      return builder.getInt64(static_cast<std::uint64_t>(NOT_HANDLED));
     }
     case IntrinsicId::SwissRebuildFast: {
       Type* const keyType = argType(2)->getElementType();
@@ -1879,12 +1901,8 @@ private:
     case HashKind::None:
       return builder.getInt64(0);
     }
-    // One multiply by the golden ratio, folding the high half into the low.
-    auto* i128 = builder.getInt128Ty();
-    llvm::Value* const product = builder.CreateMul(
-        builder.CreateZExt(bits, i128), llvm::ConstantInt::get(i128, 0x9e3779b97f4a7c15ULL));
-    return builder.CreateXor(builder.CreateTrunc(product, i64),
-                             builder.CreateTrunc(builder.CreateLShr(product, 64), i64));
+    // One multiply by the golden ratio (the runtime's swissIntHash); the index uses the top bits.
+    return builder.CreateMul(bits, builder.getInt64(0x9e3779b97f4a7c15ULL));
   }
 
   // ── Buffers (`__buffer<T>`: a counted header of data pointer, length, capacity) ──
@@ -1993,6 +2011,15 @@ private:
       layout.emitLikelyBranch(builder.CreateICmpSGE(load(buffer, 2U), wanted), done, grow);
       builder.SetInsertPoint(grow);
       builder.CreateCall(bufferGrowFn(), {buffer, wanted, elementSize});
+      // The field the buffer was read from still names it. Writing that down again tells LLVM,
+      // for which the call may have changed any memory: a loop of pushes then keeps the
+      // buffer's length and address in registers.
+      if (auto* read = llvm::dyn_cast<llvm::LoadInst>(buffer);
+          options.optimized && read != nullptr &&
+          std::holds_alternative<ir::FieldGet>(cur.irFn->exprs[call.args[0]].payload)) {
+        builder.CreateStore(buffer, read->getPointerOperand())
+            ->setAAMetadata(read->getAAMetadata());
+      }
       builder.CreateBr(done);
       builder.SetInsertPoint(done);
     };
@@ -2032,6 +2059,8 @@ private:
       return load(buffer, 0U);
     case IntrinsicId::BufferLen:
       return load(buffer, 1U);
+    case IntrinsicId::BufferCapacity:
+      return load(buffer, 2U);
     case IntrinsicId::BufferReserve:
       ensureCapacity(args[1]);
       return nullptr;

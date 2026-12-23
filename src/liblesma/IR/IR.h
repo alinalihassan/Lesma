@@ -455,7 +455,8 @@ struct Local {
   bool isBoxed = false;          // shared ARC heap box for reassigned captures
   bool isClosurePair = false;    // stored as {code*, env*}
   bool isCaptureEnvSlot = false; // loaded from env param slot `captureIndex`
-  /// A parameter declared as an object (not a `*C`, not a `T?`): never null.
+  /// A parameter declared as an object (not a `*C`, not a `T?`), a `let` that holds one, or the
+  /// copy a lambda captured of either: never null.
   bool isNonNull = false;
   /// A parameter of an internal function that takes ownership from its caller (caller passes an
   /// owned reference; callee consumes it directly without retaining).
