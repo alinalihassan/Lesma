@@ -1,0 +1,191 @@
+// The sqlite module: values of every type, rows by name and position, prepared statements,
+// transactions, scripts and errors.
+from json import JsonValue
+import sqlite
+from sqlite import Row, SqliteError
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print(what)
+    exit(1)
+  }
+}
+
+@derive(Json, Eq)
+class User {
+  let name: str
+  let age: int?
+  let admin: bool
+}
+
+func failure<T>(body: func() throws SqliteError -> T) -> SqliteError {
+  try {
+    try body()
+  } catch e: SqliteError {
+    return e
+  }
+  print("no error")
+  exit(1)
+  return SqliteError("")
+}
+let db = try sqlite.open(":memory:")
+check(
+  (try db
+    .execute(
+      "create table users (id integer primary key, name text not null unique, age integer, admin boolean, score real, data blob)",
+    ))
+    == 0,
+  "create",
+)
+let insert = try db
+  .prepare("insert into users (name, age, admin, score, data) values (?, ?, ?, ?, ?)")
+check(
+  (try insert.execute(["Ada", 36, true, 1.5, "a\0b"])) == 1 and db.lastInsertId() == 1,
+  "insert",
+)
+check(
+  (try insert.execute(["Alan", null, false, 2, ""])) == 1 and db.lastInsertId() == 2,
+  "insert again",
+)
+
+let rows = try db.query("select * from users order by id")
+check(
+  rows.len() == 2 and rows[0].columns() == ["id", "name", "age", "admin", "score", "data"],
+  "columns",
+)
+let ada = rows[0]
+check(
+  ada["name"].asStr() == "Ada" and ada["age"].asInt() == 36 and ada["score"].asFloat() == 1.5,
+  "Ada",
+)
+check(
+  ada["admin"].asBool() == true and ada["data"].asStr() == "a\0b" and ada[0].asInt() == 1,
+  "Ada's bytes",
+)
+check(
+  rows[1]["age"].isNull() and rows[1]["data"].asStr() == "" and rows[1]["admin"].asBool() == false,
+  "Alan",
+)
+check(rows[1]["score"].asFloat() == 2.0, "a real column")
+check(ada.get("nope") is null and ada.len() == 6, "a missing column")
+check(
+  "${ada.text("name")} ${ada.text("age")} ${ada.text("admin")}${rows[1].text("age")}"
+    == "Ada 36 true",
+  "text",
+)
+let users = try db.queryAs<User>("select name, age, admin from users order by name desc")
+check(users == [User("Alan", null, false), User("Ada", 36, true)], "classes")
+check((try User.fromJson(rows[1].json())) == User("Alan", null, false), "a class")
+check(
+  (try db.queryOne("select count(*) from users where age > ?", [100])) is not null,
+  "a row of an aggregate",
+)
+check((try db.queryOne("select * from users where name = ?", ["Bob"])) is null, "no row")
+
+// Values that would be trouble in the text of a statement, large numbers, and lists as JSON.
+let odd = "x'); drop table users; -- \u{e9}\n"
+let back = (try db
+  .query(
+    "select ? as a, ? as b, ? as c, json_array_length(?) as d",
+    [odd, 9223372036854775807, -0.1, [1, 2, 3]],
+  ))[0]
+check(
+  back["a"].asStr() == odd
+    and back["b"].asInt() == 9223372036854775807
+    and back["c"].asFloat() == -0.1,
+  "odd values",
+)
+check(back["d"].asInt() == 3, "a list")
+
+check((try db.execute("update users set score = score + 1")) == 2, "changed rows")
+check((try db.execute("update users set score = 0 where id = 77")) == 0, "no changed rows")
+check(
+  (try db.execute("create index by_age on users (age)")) == 0,
+  "a statement that changes no rows",
+)
+
+// Transactions.
+try db.transaction(func() {
+      try insert.execute(["Grace", 85, true, 0, null])
+      check(db.inTransaction(), "in a transaction")
+    })
+check((try db.query("select * from users")).len() == 3 and not db.inTransaction(), "committed")
+try db.transaction(func() {
+      try insert.execute(["Edsger", 72, false, 0, null])
+      try? db.transaction(func() {
+            try insert.execute(["Barbara", 80, false, 0, null])
+            try insert.execute(["Ada", 1, false, 0, null])
+          })
+      check((try db.query("select * from users")).len() == 4, "the inner one is undone alone")
+      try insert.execute(["Ada", 1, false, 0, null])
+    }) catch e {
+  check(e is SqliteError and e.isConstraint(), "the error")
+  check(e.message().startsWith("UNIQUE constraint failed: users.name (in: insert"), e.message())
+}
+check((try db.query("select * from users")).len() == 3 and not db.inTransaction(), "rolled back")
+
+var total = 0
+try db
+  .each(
+    "with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000) select i from n",
+    [],
+    func(row: Row) {
+      total += row[0].asInt() ?? 0
+    },
+  )
+check(total == 500500, "each")
+
+try db
+  .script(
+    "create table a (x); -- a comment; with a semicolon\n"
+      + "insert into a values (1); insert into a values ('two;');\n",
+  )
+check((try db.query("select x from a order by rowid"))[1][0].asStr() == "two;", "script")
+
+// Errors.
+check(
+  failure(func() => try db.execute("selec 1")).reason == "near \"selec\": syntax error",
+  "syntax",
+)
+check(
+  failure(func() => try db.execute("insert into a values (?)")).reason
+    == "the statement has 1 parameters, but 0 values were given",
+  "parameters",
+)
+check(
+  failure(func() => try db.execute("delete from a; delete from a")).reason
+    == "there is more than one statement: use `script`",
+  "two statements",
+)
+check(failure(func() => try db.execute(" -- nothing")).reason == "there is no statement", "none")
+check((try db.query("select x from a;  -- end")).len() == 2, "a comment after the statement")
+check(
+  failure(func() => try sqlite.open("/no/such/directory/app.db")).reason
+    == "/no/such/directory/app.db: unable to open database file",
+  "open",
+)
+
+// A file, two connections, and one that may only read.
+let path = "/tmp/lesma-sqlite-test-${ord("a")}.db"
+file(path).delete()
+let first = try sqlite.open(path)
+try first.script("create table log (line text); insert into log values ('one')")
+let second = try sqlite.open(path)
+second.setBusyTimeout(0.01)
+check((try second.query("select line from log"))[0]["line"].asStr() == "one", "another connection")
+try first.transaction(func() {
+      try first.execute("insert into log values ('two')")
+      check(
+        failure(func() => try second.execute("insert into log values ('three')")).isBusy(),
+        "busy",
+      )
+    })
+let reader = try sqlite.open(path, true)
+check((try reader.query("select * from log")).len() == 2, "read only")
+check(
+  failure(func() => try reader.execute("delete from log")).reason
+    == "attempt to write a readonly database",
+  "no writing",
+)
+file(path).delete()
+print("ok")

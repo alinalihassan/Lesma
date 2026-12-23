@@ -1525,6 +1525,8 @@ private:
                                                 builder.getInt32Ty(), {ptr, ptr, i64}),
                              {args[0], args[1], args[2]}),
           builder.getInt32(0), "str.appended");
+    case IntrinsicId::StrAppendByte:
+      return emitStrAppendByte(args[0], argType(0), args[1]);
     case IntrinsicId::StrOfByte:
       return layout.emitStrOfByte(args[0], resTy);
     case IntrinsicId::StrIsUnique:
@@ -2643,6 +2645,76 @@ private:
     llvm::Value* const count =
         builder.CreateLoad(builder.getInt64Ty(), builder.CreateStructGEP(header, start, 0U));
     return builder.CreateICmpEQ(count, builder.getInt64(1), "str.unique");
+  }
+
+  /// `text += c` for the one-byte string of \p byte, where `text`'s place holds the only reference
+  /// (see `__lesma_rt_str_append_in_place`). A string that has a buffer with room for it gets the
+  /// byte without a call.
+  auto emitStrAppendByte(llvm::Value* text, Type* strType, llvm::Value* byte) -> llvm::Value* {
+    auto* const ptr = builder.getPtrTy();
+    auto* const i64 = builder.getInt64Ty();
+    auto append = [&]() -> llvm::Value* {
+      return builder.CreateICmpNE(
+          builder.CreateCall(
+              layout.runtimeFunc("__lesma_rt_str_append_in_place", builder.getInt32Ty(), {ptr, ptr}),
+              {text, layout.emitStrOfByte(byte, strType)}),
+          builder.getInt32(0), "str.appended");
+    };
+    if (targetIsWasm()) {
+      return append();
+    }
+    Type* const cls = TypeUtils::classPointeeOrSelf(strType);
+    auto* const object = layout.getNominalStructType(cls);
+    unsigned const first = cls->isClassWithoutVtableSlot() ? 0U : 1U;
+    auto* const header = layout.getArcHeaderType();
+    llvm::Function* const parent = builder.GetInsertBlock()->getParent();
+    auto block = [&](const char* name) {
+      return llvm::BasicBlock::Create(builder.getContext(), name, parent);
+    };
+    auto* const ownsBuffer = block("str.owns.buffer");
+    auto* const hasRoom = block("str.has.room");
+    auto* const call = block("str.append.call");
+    auto* const done = block("str.append.done");
+
+    llvm::Value* const start = builder.CreateInBoundsGEP(
+        builder.getInt8Ty(), text,
+        builder.getInt64(-static_cast<std::int64_t>(layout.typeAllocSize(header))));
+    llvm::Value* const destroy =
+        builder.CreateLoad(ptr, builder.CreateStructGEP(header, start, 1U));
+    llvm::Value* const grows = builder.CreateICmpEQ(
+        destroy,
+        layout.runtimeFunc("__lesma_rt_str_destroy_ext", builder.getVoidTy(), {ptr}).getCallee());
+    layout.emitLikelyBranch(builder.CreateAnd(emitStrIsUnique(text), grows), ownsBuffer, call);
+
+    builder.SetInsertPoint(ownsBuffer);
+    llvm::Value* const lengthAt = builder.CreateStructGEP(object, text, first + 1U);
+    llvm::Value* const length = builder.CreateLoad(i64, lengthAt);
+    llvm::Value* const longer = builder.CreateAdd(length, builder.getInt64(1), "", true, true);
+    // The capacity is where the object's own bytes were: behind it.
+    llvm::Value* const capacity =
+        builder.CreateLoad(i64, builder.CreateConstInBoundsGEP1_64(object, text, 1U));
+    layout.emitLikelyBranch(builder.CreateICmpULT(longer, capacity), hasRoom, call);
+
+    builder.SetInsertPoint(hasRoom);
+    llvm::Value* const storage =
+        builder.CreateLoad(ptr, builder.CreateStructGEP(object, text, first));
+    builder.CreateStore(builder.CreateTrunc(byte, builder.getInt8Ty()),
+                        builder.CreateInBoundsGEP(builder.getInt8Ty(), storage, length));
+    builder.CreateStore(builder.getInt8(0),
+                        builder.CreateInBoundsGEP(builder.getInt8Ty(), storage, longer));
+    builder.CreateStore(longer, lengthAt);
+    builder.CreateBr(done);
+
+    builder.SetInsertPoint(call);
+    llvm::Value* const appended = append();
+    auto* const called = builder.GetInsertBlock();
+    builder.CreateBr(done);
+
+    builder.SetInsertPoint(done);
+    auto* const result = builder.CreatePHI(builder.getInt1Ty(), 2U, "str.appended");
+    result->addIncoming(builder.getTrue(), hasRoom);
+    result->addIncoming(appended, called);
+    return result;
   }
 
   /// `text == "literal"`: the lengths, then the bytes, which LLVM compares a word at a time.

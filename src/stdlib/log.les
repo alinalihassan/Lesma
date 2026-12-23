@@ -1,0 +1,317 @@
+// Structured logging: a message, a level, and fields that say what it is about.
+//
+//   import log
+//
+//   log.info("listening", {"port": 3000})
+//   let request = log.child({"request": 7})
+//   request.warn("slow", {"ms": 1200})
+//
+// Each call writes one line to standard error, in one piece, so lines of several tasks do not mix.
+import datetime
+from datetime import DateTime
+import json
+from json import JsonValue
+import os
+from os import Stream
+
+func extern write(fd: int32, data: cstr, size: int) -> int
+
+/** How much a line matters. A logger leaves out the ones below its own level. */
+export enum Level {
+  Debug
+  Info
+  Warn
+  Error
+  /** Above every line: a logger of this level writes nothing. */
+  Off
+}
+
+/** What a line looks like. */
+export enum Format {
+  /** For people: `2026-01-02T03:04:05.678Z INFO  listening port=3000`. */
+  Text
+  /** For programs: an object with `time`, `level`, `message` and the fields. */
+  Json
+}
+
+func rank(level: Level) -> int {
+  return match level {
+    Level.Debug => 0
+    Level.Info => 1
+    Level.Warn => 2
+    Level.Error => 3
+    Level.Off => 4
+  }
+}
+
+func nameOf(level: Level) -> str {
+  return match level {
+    Level.Debug => "debug"
+    Level.Info => "info"
+    Level.Warn => "warn"
+    Level.Error => "error"
+    Level.Off => "off"
+  }
+}
+
+/** The level called `name` (`debug`, `info`, `warn`, `error` or `off`, in any case), or null. */
+export func parseLevel(name: str) -> Level? {
+  let wanted = name.trim().toLower()
+  if wanted == "warning" {
+    return Level.Warn
+  }
+  for level in [Level.Debug, Level.Info, Level.Warn, Level.Error, Level.Off] {
+    if nameOf(level) == wanted {
+      return level
+    }
+  }
+  return null
+}
+
+func writeToStderr(line: str) {
+  let whole = line + "\n"
+  let data = whole.cstr()
+  var done = 0
+  while done < whole.len() {
+    let written = write(2 as int32, __cstr_offset(data, done), whole.len() - done)
+    if written <= 0 {
+      return
+    }
+    done += written
+  }
+}
+
+// What a logger and its children share.
+class Settings {
+  var level: Level
+  var format: Format = Format.Text
+  var output: func(str) = writeToStderr
+  var colors: bool
+
+  func new(level: Level, colors: bool) {
+    self.level = level
+    self.colors = colors
+  }
+}
+
+func twoDigits(n: int) -> str {
+  if n < 10 {
+    return "0${n}"
+  }
+  return "${n}"
+}
+
+// The time now in UTC, as RFC 3339 has it, to the millisecond.
+func timestamp() -> str {
+  let now = DateTime.utcNow()
+  let ms = now.millisecond()
+  var fraction = "${ms}"
+  while fraction.len() < 3 {
+    fraction = "0" + fraction
+  }
+  return "${now.year()}-${twoDigits(now.month())}-${twoDigits(now.day())}T${twoDigits(now.hour())}:${twoDigits(now.minute())}:${twoDigits(now.second())}.${fraction}Z"
+}
+
+// `text` without line breaks and other control characters: whatever is logged, a line stays one
+// line and cannot pass for another.
+func onOneLine(text: str) -> str {
+  var isPlain = true
+  for b in text.bytes() {
+    if b < 32 or b == 127 {
+      isPlain = false
+    }
+  }
+  if isPlain {
+    return text
+  }
+  var out = ""
+  for c in text {
+    let b = ord(c)
+    if b == 10 {
+      out += "\\n"
+    } else if b == 13 {
+      out += "\\r"
+    } else if b == 9 {
+      out += "\\t"
+    } else if b < 32 or b == 127 {
+      out += "\\x" + "0123456789abcdef"[b / 16] + "0123456789abcdef"[b % 16]
+    } else {
+      out += c
+    }
+  }
+  return out
+}
+
+func fieldText(value: JsonValue) -> str {
+  if value is str {
+    var isWord = value != ""
+    for b in value.bytes() {
+      if b <= 32 or b == 34 or b == 61 or b == 127 {
+        isWord = false
+      }
+    }
+    if isWord {
+      return value
+    }
+  }
+  return json.encode(value)
+}
+
+/** Writes lines with the fields given to it. `log.child(...)` makes one. */
+export class Logger {
+  private let settings: Settings
+  private let fields: dict<str, JsonValue>
+
+  /** A logger with settings of its own, for lines of `Level.Info` and above. */
+  func new() {
+    self.settings = Settings(Level.Info, os.useColor(Stream.Stderr))
+    self.fields = {}
+  }
+  private func new(settings: Settings, fields: dict<str, JsonValue>) {
+    self.settings = settings
+    self.fields = fields
+  }
+  /**
+   * A logger that adds `fields` to every line, and otherwise does what this one does: changing
+   * the settings of either changes both.
+   */
+  func child(fields: dict<str, JsonValue>) -> Logger {
+    return Logger(self.settings, self.merged(fields))
+  }
+  func setLevel(level: Level) {
+    self.settings.level = level
+  }
+  func setFormat(format: Format) {
+    self.settings.format = format
+  }
+  /** Calls `output` with each line (without a line break) instead of writing it. */
+  func setOutput(output: func(str)) {
+    self.settings.output = output
+    self.settings.colors = false
+  }
+  /** Whether lines of this level are written: ask before work that only a line needs. */
+  func isEnabled(level: Level) -> bool {
+    return rank(level) >= rank(self.settings.level) and level != Level.Off
+  }
+  func debug(message: str, fields: dict<str, JsonValue> = {}) {
+    self.log(Level.Debug, message, fields)
+  }
+  func info(message: str, fields: dict<str, JsonValue> = {}) {
+    self.log(Level.Info, message, fields)
+  }
+  func warn(message: str, fields: dict<str, JsonValue> = {}) {
+    self.log(Level.Warn, message, fields)
+  }
+  func error(message: str, fields: dict<str, JsonValue> = {}) {
+    self.log(Level.Error, message, fields)
+  }
+  func log(level: Level, message: str, fields: dict<str, JsonValue> = {}) {
+    if not self.isEnabled(level) {
+      return
+    }
+    let all = self.merged(fields)
+    let output = self.settings.output
+    if self.settings.format == Format.Json {
+      var line: dict<str, JsonValue> = {
+        "time": timestamp(),
+        "level": nameOf(level),
+        "message": message,
+      }
+      for key, value in all {
+        if not line.has(key) {
+          line[key] = value
+        }
+      }
+      output(json.encode(line))
+      return
+    }
+    var name = nameOf(level).toUpper()
+    if name.len() < 5 {
+      name += " "
+    }
+    var line = timestamp()
+    if self.settings.colors {
+      let color = match level {
+        Level.Debug => "\e[2m"
+        Level.Warn => "\e[33m"
+        Level.Error => "\e[31m"
+        _ => "\e[32m"
+      }
+      line = "\e[2m${line}\e[0m ${color}${name}\e[0m "
+    } else {
+      line += " " + name + " "
+    }
+    line += onOneLine(message)
+    for key, value in all {
+      line += " " + onOneLine(key) + "=" + fieldText(value)
+    }
+    output(line)
+  }
+  private func merged(fields: dict<str, JsonValue>) -> dict<str, JsonValue> {
+    if self.fields.len() == 0 {
+      return fields
+    }
+    var all = self.fields.copy()
+    for key, value in fields {
+      all[key] = value
+    }
+    return all
+  }
+}
+
+func makeRoot() -> Logger {
+  let logger = Logger()
+  let level = parseLevel(os.env("LOG_LEVEL") ?? "")
+  if level is not null {
+    logger.setLevel(level)
+  }
+  return logger
+}
+
+// What the functions below use. Its level is `LOG_LEVEL`'s, if the program is started with one.
+let root = makeRoot()
+
+/** Writes a line for whoever is looking for a mistake. Left out unless the level is `Debug`. */
+export func debug(message: str, fields: dict<str, JsonValue> = {}) {
+  root.debug(message, fields)
+}
+
+/** Writes a line about something that is as it should be. */
+export func info(message: str, fields: dict<str, JsonValue> = {}) {
+  root.info(message, fields)
+}
+
+/** Writes a line about something that may turn into a problem. */
+export func warn(message: str, fields: dict<str, JsonValue> = {}) {
+  root.warn(message, fields)
+}
+
+/** Writes a line about something that went wrong. */
+export func error(message: str, fields: dict<str, JsonValue> = {}) {
+  root.error(message, fields)
+}
+
+/** A logger that adds `fields` to every line it writes. */
+export func child(fields: dict<str, JsonValue>) -> Logger {
+  return root.child(fields)
+}
+
+/** Leaves out lines below `level` from now on (also those of loggers made with `child`). */
+export func setLevel(level: Level) {
+  root.setLevel(level)
+}
+
+/** Whether lines of this level are written: ask before work that only a line needs. */
+export func isEnabled(level: Level) -> bool {
+  return root.isEnabled(level)
+}
+
+/** Writes lines as text, for people, or as JSON, for programs. */
+export func setFormat(format: Format) {
+  root.setFormat(format)
+}
+
+/** Calls `output` with each line (without a line break) instead of writing it to standard error. */
+export func setOutput(output: func(str)) {
+  root.setOutput(output)
+}

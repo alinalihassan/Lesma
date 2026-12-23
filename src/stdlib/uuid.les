@@ -1,0 +1,174 @@
+// UUIDs (RFC 9562): 128-bit identifiers made without asking anyone, in the form
+// `f81d4fae-7dec-11d0-a765-00a0c91e6bf6`.
+//
+//   import uuid
+//
+//   let id = uuid.v4()      // random
+//   let row = uuid.v7()     // random after the time, so later ones sort after earlier ones
+import hash
+import time
+
+func extern getentropy(buffer: *int8, length: int) -> int32
+
+/** A 128-bit identifier. Two with the same bytes are equal, and it can be a dict's key. */
+@derive(Eq)
+export class Uuid impl Display {
+  // 32 lowercase hex digits.
+  private let digits: str
+
+  func new(digits: str) {
+    self.digits = digits
+  }
+  /** The usual form: 36 characters, lowercase. */
+  func str() -> str {
+    let d = self.digits
+    return "${d.slice(0, 8)}-${d.slice(8, 12)}-${d.slice(12, 16)}-${d.slice(16, 20)}-${d.slice(20)}"
+  }
+  /** The 32 digits without the dashes. */
+  func hex() -> str {
+    return self.digits
+  }
+  /** The 16 bytes. */
+  func bytes() -> str {
+    var out = ""
+    for i in range(16) {
+      out += chr(digitAt(self.digits, i * 2) * 16 + digitAt(self.digits, i * 2 + 1))
+    }
+    return out
+  }
+  /** Which kind it is: 4 for `v4()`, 7 for `v7()`, 0 for `none()`. */
+  func version() -> int {
+    return digitAt(self.digits, 12)
+  }
+  /** When a version 7 was made, in milliseconds since 1970; null for the others. */
+  func unixMillis() -> int? {
+    if self.version() != 7 {
+      return null
+    }
+    var ms = 0
+    for i in range(12) {
+      ms = ms << 4 | digitAt(self.digits, i)
+    }
+    return ms
+  }
+  func operator <(other: Uuid) -> bool {
+    return self.digits < other.digits
+  }
+  func operator >(other: Uuid) -> bool {
+    return self.digits > other.digits
+  }
+}
+
+// The value of the hex digit at `index`, or -1.
+func digitAt(text: str, index: int) -> int {
+  let b = text.byteAt(index)
+  if b >= 48 and b <= 57 {
+    return b - 48
+  }
+  if b >= 97 and b <= 102 {
+    return b - 87
+  }
+  if b >= 65 and b <= 70 {
+    return b - 55
+  }
+  return -1
+}
+
+func hexOf(value: int, digits: int) -> str {
+  var out = ""
+  var shift = digits * 4 - 4
+  while shift >= 0 {
+    out += "0123456789abcdef"[value >> shift & 15]
+    shift -= 4
+  }
+  return out
+}
+
+// `count` (at most 8) bytes of the system's random source, as an int.
+func random(count: int) -> int {
+  var value = 0
+  if getentropy(&value as *int8, count) != 0 as int32 {
+    // An identifier that is not random is not one.
+    eprint("The system's random source does not work")
+    exit(1)
+  }
+  return value
+}
+
+// The first 48 bits, 12 and 62 more bits, with the version and the variant between them.
+func assemble(version: int, first: int, second: int, third: int) -> Uuid {
+  return Uuid(
+    hexOf(first, 12)
+      + hexOf(version, 1)
+      + hexOf(second, 3)
+      + hexOf(8 | third >> 60 & 3, 1)
+      + hexOf(third, 15),
+  )
+}
+
+/** A random UUID (122 random bits, from the operating system). */
+export func v4() -> Uuid {
+  return assemble(4, random(6), random(2), random(8))
+}
+
+/**
+ * A UUID that starts with the time in milliseconds and is random after that. Later ones sort after
+ * earlier ones, which keeps the index of a database table small and fast. Whoever sees it can
+ * read when it was made.
+ */
+export func v7() -> Uuid {
+  return assemble(7, time.nowMillis(), random(2), random(8))
+}
+
+/**
+ * The UUID (version 5, SHA-1) of `name` in `namespace`: the same two always give the same one.
+ */
+export func v5(namespace: Uuid, name: str) -> Uuid {
+  let digest = hash.sha1(namespace.bytes() + name)
+  let variant = hexOf(8 | digitAt(digest, 16) & 3, 1)
+  return Uuid(digest.slice(0, 12) + "5" + digest.slice(13, 16) + variant + digest.slice(17, 32))
+}
+
+/** The UUID of only zeros. */
+export func none() -> Uuid {
+  return Uuid("0".repeat(32))
+}
+
+/**
+ * The UUID in `text`, in either case, with or without the dashes, braces or `urn:uuid:` around it;
+ * null when it is not one.
+ */
+export func parse(text: str) -> Uuid? {
+  var rest = text.toLower()
+  if rest.startsWith("urn:uuid:") {
+    rest = rest.slice(9)
+  } else if rest.startsWith("{") and rest.endsWith("}") {
+    rest = rest.slice(1, rest.len() - 1)
+  }
+  if rest.len() == 36 {
+    for at in [8, 13, 18, 23] {
+      if rest[at] != "-" {
+        return null
+      }
+    }
+    rest = rest.slice(0, 8)
+      + rest.slice(9, 13)
+      + rest.slice(14, 18)
+      + rest.slice(19, 23)
+      + rest.slice(24)
+  }
+  if rest.len() != 32 {
+    return null
+  }
+  for i in range(32) {
+    if digitAt(rest, i) < 0 {
+      return null
+    }
+  }
+  return Uuid(rest)
+}
+
+/** The namespaces of RFC 9562 for `v5`: domain names, and URLs. */
+export let DNS = Uuid("6ba7b8109dad11d180b400c04fd430c8")
+
+export let URL = Uuid("6ba7b8119dad11d180b400c04fd430c8")

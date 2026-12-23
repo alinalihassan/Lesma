@@ -62,6 +62,7 @@ enum class IntrinsicId : std::uint8_t {
   StrRtToUpper,
   StrAppendInPlace,
   StrAppendBytes, // the same for a literal: (string, bytes, length); not on WebAssembly
+  StrAppendByte,  // the same for a one-byte string: (string, byte)
   StrOfByte,      // the one-byte string for a byte: a static object, never counted
   // Written by lowering only (no name a program can call)
   StrIsUnique,    // whether nothing else holds the string, so it can change where it is

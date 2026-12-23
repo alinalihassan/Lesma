@@ -1,0 +1,536 @@
+// SQLite databases: a file (or memory) that holds tables, read and changed with SQL.
+//
+//   import sqlite
+//
+//   let db = try sqlite.open("app.db")
+//   try db.execute("create table if not exists users (name text, age integer)")
+//   try db.execute("insert into users values (?, ?)", ["Ada", 36])
+//   for row in try db.query("select name, age from users where age > ?", [30]) {
+//     print("${row.text("name")} is ${row.text("age")}")
+//   }
+//
+// Built on the system's SQLite library: macOS has it, and Linux distributions have it in a package
+// (`libsqlite3-0`, `sqlite-libs`). WebAssembly programs have none.
+import json
+from json import Json, JsonConvertible, JsonError, JsonValue
+
+func extern "sqlite3" sqlite3_open_v2(path: cstr, db: *int, flags: int32, vfs: *int8) -> int32
+
+func extern "sqlite3" sqlite3_close_v2(db: *int8) -> int32
+
+func extern "sqlite3" sqlite3_errmsg(db: *int8) -> cstr
+
+func extern "sqlite3" sqlite3_errstr(code: int32) -> cstr
+
+func extern "sqlite3" sqlite3_extended_errcode(db: *int8) -> int32
+
+func extern "sqlite3" sqlite3_extended_result_codes(db: *int8, on: int32) -> int32
+
+func extern "sqlite3" sqlite3_busy_timeout(db: *int8, ms: int32) -> int32
+
+func extern "sqlite3" sqlite3_get_autocommit(db: *int8) -> int32
+
+func extern "sqlite3" sqlite3_last_insert_rowid(db: *int8) -> int
+
+func extern "sqlite3" sqlite3_changes(db: *int8) -> int32
+
+func extern "sqlite3" sqlite3_total_changes(db: *int8) -> int32
+
+func extern "sqlite3" sqlite3_prepare_v2(
+  db: *int8,
+  sql: cstr,
+  size: int32,
+  stmt: *int,
+  tail: *int,
+) -> int32
+
+func extern "sqlite3" sqlite3_finalize(stmt: *int8) -> int32
+
+func extern "sqlite3" sqlite3_step(stmt: *int8) -> int32
+
+func extern "sqlite3" sqlite3_reset(stmt: *int8) -> int32
+
+func extern "sqlite3" sqlite3_clear_bindings(stmt: *int8) -> int32
+
+func extern "sqlite3" sqlite3_bind_parameter_count(stmt: *int8) -> int32
+
+func extern "sqlite3" sqlite3_bind_parameter_index(stmt: *int8, name: cstr) -> int32
+
+func extern "sqlite3" sqlite3_bind_parameter_name(stmt: *int8, index: int32) -> cstr
+
+func extern "sqlite3" sqlite3_bind_null(stmt: *int8, index: int32) -> int32
+
+func extern "sqlite3" sqlite3_bind_int64(stmt: *int8, index: int32, value: int) -> int32
+
+func extern "sqlite3" sqlite3_bind_double(stmt: *int8, index: int32, value: float) -> int32
+
+func extern "sqlite3" sqlite3_bind_text(
+  stmt: *int8,
+  index: int32,
+  value: cstr,
+  size: int32,
+  destroy: int,
+) -> int32
+
+func extern "sqlite3" sqlite3_bind_blob(
+  stmt: *int8,
+  index: int32,
+  value: cstr,
+  size: int32,
+  destroy: int,
+) -> int32
+
+func extern "sqlite3" sqlite3_column_count(stmt: *int8) -> int32
+
+func extern "sqlite3" sqlite3_column_name(stmt: *int8, index: int32) -> cstr
+
+func extern "sqlite3" sqlite3_column_decltype(stmt: *int8, index: int32) -> cstr
+
+func extern "sqlite3" sqlite3_column_type(stmt: *int8, index: int32) -> int32
+
+func extern "sqlite3" sqlite3_column_int64(stmt: *int8, index: int32) -> int
+
+func extern "sqlite3" sqlite3_column_double(stmt: *int8, index: int32) -> float
+
+func extern "sqlite3" sqlite3_column_blob(stmt: *int8, index: int32) -> cstr
+
+func extern "sqlite3" sqlite3_column_bytes(stmt: *int8, index: int32) -> int32
+
+let OPEN_READONLY = 0x1
+
+let OPEN_READWRITE = 0x2
+
+let OPEN_CREATE = 0x4
+
+let OPEN_FULLMUTEX = 0x10000
+
+let RESULT_ROW = 100
+
+let RESULT_DONE = 101
+// The first byte of an extended result code: SQLITE_CONSTRAINT and SQLITE_BUSY.
+let RESULT_CONSTRAINT = 19
+
+let RESULT_BUSY = 5
+
+let TYPE_INTEGER = 1
+
+let TYPE_FLOAT = 2
+
+let TYPE_NULL = 5
+// SQLITE_TRANSIENT: SQLite copies the bytes before the call returns.
+let COPIED = -1
+
+/** What SQLite said about a statement, or about a file that is not a database it can open. */
+export class SqliteError impl Error, Display {
+  /** SQLite's own words, such as `UNIQUE constraint failed: users.name`. */
+  let reason: str
+  /** SQLite's extended result code. */
+  let code: int
+  /** The statement, or "" when it was not about one. */
+  let sql: str
+
+  func new(reason: str, code: int = 1, sql: str = "") {
+    self.reason = reason
+    self.code = code
+    self.sql = sql
+  }
+  func message() -> str {
+    if self.sql == "" {
+      return self.reason
+    }
+    return "${self.reason} (in: ${self.sql.trim()})"
+  }
+  func str() -> str {
+    return self.message()
+  }
+  /** Whether a row broke a rule of its table: a unique column, `not null`, a foreign key. */
+  func isConstraint() -> bool {
+    return self.code & 255 == RESULT_CONSTRAINT
+  }
+  /** Whether the database was in use by another connection for longer than it was waited for. */
+  func isBusy() -> bool {
+    return self.code & 255 == RESULT_BUSY
+  }
+}
+
+// The connection, closed when nothing uses it any more: statements keep it.
+class Connection {
+  var handle: *int8
+
+  func new(handle: *int8) {
+    self.handle = handle
+  }
+  func deinit() {
+    sqlite3_close_v2(self.handle)
+  }
+  func failure(sql: str = "") -> SqliteError {
+    return SqliteError(
+      str(sqlite3_errmsg(self.handle)),
+      sqlite3_extended_errcode(self.handle) as int,
+      sql,
+    )
+  }
+}
+
+/**
+ * One row of a query's result. `row["name"]` and `row[0]` read a column as a `Json` value: use
+ * `.asInt()`, `.asStr()` and the like. `row.text("name")` is a column as text.
+ */
+export class Row impl Display {
+  private let names: list<str>
+  private let values: list<JsonValue>
+
+  func new(names: list<str>, values: list<JsonValue>) {
+    self.names = names
+    self.values = values
+  }
+  /** The names of the columns, in their order. */
+  func columns() -> list<str> {
+    return self.names.copy()
+  }
+  func len() -> int {
+    return self.values.len()
+  }
+  /** The column called `name`, or null when the result has none. */
+  func get(name: str) -> Json? {
+    let index = self.names.indexOf(name)
+    if index is null {
+      return null
+    }
+    return Json(self.values[index])
+  }
+  func operator [](name: str) -> Json {
+    let value = self.get(name)
+    if value is null {
+      eprint("The result has no column \"${name}\" (it has ${", ".join(self.names)})")
+      exit(1)
+    }
+    return value
+  }
+  func operator [](index: int) -> Json {
+    return Json(self.values[index])
+  }
+  /** The column called `name` as text, whatever its type: "" for a null. */
+  func text(name: str) -> str {
+    let value = self[name]
+    if value.isNull() {
+      return ""
+    }
+    return value.asStr() ?? value.str()
+  }
+  /** The row as an object: `User.fromJson(row.json())` makes a `@derive(Json)` class of it. */
+  func json() -> Json {
+    var members: dict<str, JsonValue> = {}
+    for i in range(self.names.len()) {
+      members[self.names[i]] = self.values[i]
+    }
+    return Json(members)
+  }
+  func str() -> str {
+    return self.json().str()
+  }
+}
+
+/**
+ * A statement ready to run, many times with other parameters: `db.prepare(...)` makes one. Not to
+ * be used by two tasks at a time.
+ */
+export class Statement {
+  private let connection: Connection
+  private let sql: str
+  private var handle: *int8
+  private var names: list<str> = []
+  // Whether each column is declared as a boolean: SQLite has only 0 and 1.
+  private var booleans: list<bool> = []
+
+  func new(connection: Connection, sql: str, handle: *int8) {
+    self.connection = connection
+    self.sql = sql
+    self.handle = handle
+  }
+  func deinit() {
+    sqlite3_finalize(self.handle)
+  }
+  /** Runs the statement and returns how many rows it inserted, updated or deleted. */
+  func execute(parameters: list<JsonValue> = []) throws SqliteError -> int {
+    try self.bind(parameters)
+    defer self.rewind()
+    let before = sqlite3_total_changes(self.connection.handle)
+    while try self.step() {}
+    if sqlite3_total_changes(self.connection.handle) == before {
+      // `sqlite3_changes` still has the last change's count then.
+      return 0
+    }
+    return sqlite3_changes(self.connection.handle) as int
+  }
+  /** Runs the statement and returns the rows of its result. */
+  func query(parameters: list<JsonValue> = []) throws SqliteError -> list<Row> {
+    var rows: list<Row> = []
+    try self.each(parameters, func(row: Row) {
+          rows.push(row)
+        })
+    return rows
+  }
+  /** Calls `use` with each row of the result as it is read, for results too long for a list. */
+  func each(parameters: list<JsonValue>, use: func(Row)) throws SqliteError {
+    try self.bind(parameters)
+    defer self.rewind()
+    self.readColumns()
+    let names = self.names
+    while try self.step() {
+      var values: list<JsonValue> = []
+      for i in range(names.len()) {
+        values.push(self.value(i))
+      }
+      use(Row(names, values))
+    }
+  }
+  private func step() throws SqliteError -> bool {
+    let result = sqlite3_step(self.handle) as int
+    if result != RESULT_ROW and result != RESULT_DONE {
+      throw self.connection.failure(self.sql)
+    }
+    return result == RESULT_ROW
+  }
+  // Ends the run, so that it holds no lock, and forgets the parameters.
+  private func rewind() {
+    sqlite3_reset(self.handle)
+    sqlite3_clear_bindings(self.handle)
+  }
+  // The columns, again for each run: another statement may have changed the table.
+  private func readColumns() {
+    let count = sqlite3_column_count(self.handle) as int
+    self.names = []
+    self.booleans = []
+    for i in range(count) {
+      self.names.push(str(sqlite3_column_name(self.handle, i as int32)))
+      let declared = sqlite3_column_decltype(self.handle, i as int32)
+      var isBoolean = false
+      if declared as int != 0 {
+        let name = str(declared).toLower()
+        isBoolean = name == "boolean" or name == "bool"
+      }
+      self.booleans.push(isBoolean)
+    }
+  }
+  private func value(index: int) -> JsonValue {
+    let at = index as int32
+    let kind = sqlite3_column_type(self.handle, at) as int
+    if kind == TYPE_INTEGER {
+      let number = sqlite3_column_int64(self.handle, at)
+      if self.booleans[index] and (number == 0 or number == 1) {
+        return number == 1
+      }
+      return number
+    }
+    if kind == TYPE_FLOAT {
+      return sqlite3_column_double(self.handle, at)
+    }
+    if kind == TYPE_NULL {
+      return null
+    }
+    // Text or bytes. The size is asked for second: the first call may convert the value.
+    let data = sqlite3_column_blob(self.handle, at)
+    let size = sqlite3_column_bytes(self.handle, at) as int
+    if size == 0 {
+      return ""
+    }
+    return str(data, size)
+  }
+  private func bind(parameters: list<JsonValue>) throws SqliteError {
+    let count = sqlite3_bind_parameter_count(self.handle) as int
+    if parameters.len() != count {
+      throw SqliteError(
+        "the statement has ${count} parameters, but ${parameters.len()} values were given",
+        25,
+        self.sql,
+      )
+    }
+    for i in range(count) {
+      let at = (i + 1) as int32
+      let value = parameters[i]
+      var result: int32 = 0
+      if value is null {
+        result = sqlite3_bind_null(self.handle, at)
+      } else if value is bool {
+        if value {
+          result = sqlite3_bind_int64(self.handle, at, 1)
+        } else {
+          result = sqlite3_bind_int64(self.handle, at, 0)
+        }
+      } else if value is int {
+        result = sqlite3_bind_int64(self.handle, at, value)
+      } else if value is float {
+        result = sqlite3_bind_double(self.handle, at, value)
+      } else if value is str {
+        result = sqlite3_bind_text(self.handle, at, value.cstr(), value.len() as int32, COPIED)
+      } else {
+        // Lists and dicts as the JSON text SQLite's own JSON functions read.
+        let text = json.encode(value)
+        result = sqlite3_bind_text(self.handle, at, text.cstr(), text.len() as int32, COPIED)
+      }
+      if result != 0 {
+        let failure = self.connection.failure(self.sql)
+        self.rewind()
+        throw failure
+      }
+    }
+  }
+}
+
+/** An open database. It is closed when nothing uses it any more. */
+export class Database {
+  private let connection: Connection
+
+  func new(connection: Connection) {
+    self.connection = connection
+  }
+  /**
+   * Runs one statement and returns how many rows it inserted, updated or deleted.
+   *
+   * @param parameters The values of the `?`s in the statement, in order. Never put values into the
+   *   text of a statement: as parameters they cannot change what it means.
+   */
+  func execute(sql: str, parameters: list<JsonValue> = []) throws SqliteError -> int {
+    return try (try self.prepare(sql)).execute(parameters)
+  }
+  /** Runs one statement and returns the rows of its result. */
+  func query(sql: str, parameters: list<JsonValue> = []) throws SqliteError -> list<Row> {
+    return try (try self.prepare(sql)).query(parameters)
+  }
+  /** The first row of a statement's result, or null when it has none. */
+  func queryOne(sql: str, parameters: list<JsonValue> = []) throws SqliteError -> Row? {
+    let rows = try self.query(sql, parameters)
+    if rows.len() == 0 {
+      return null
+    }
+    return rows[0]
+  }
+  /**
+   * The rows of a statement's result as objects of a `@derive(Json)` class, whose fields have the
+   * names of the columns.
+   */
+  func queryAs<T: JsonConvertible>(
+    sql: str,
+    parameters: list<JsonValue> = [],
+  ) throws SqliteError | JsonError -> list<T> {
+    var out: list<T> = []
+    for row in try self.query(sql, parameters) {
+      out.push(try T.fromJson(row.json()))
+    }
+    return out
+  }
+  /** Calls `use` with each row of the result as it is read, for results too long for a list. */
+  func each(sql: str, parameters: list<JsonValue>, use: func(Row)) throws SqliteError {
+    try (try self.prepare(sql)).each(parameters, use)
+  }
+  /** A statement to run many times: SQLite reads its text only once. */
+  func prepare(sql: str) throws SqliteError -> Statement {
+    let statement, rest = try self.compile(sql)
+    if statement is null {
+      throw SqliteError("there is no statement", 1, sql)
+    }
+    if rest.trim() != "" {
+      let more, _ = try self.compile(rest)
+      if more is not null {
+        throw SqliteError("there is more than one statement: use `script`", 1, sql)
+      }
+    }
+    return statement
+  }
+  /** Runs any number of statements, separated by `;`. */
+  func script(sql: str) throws SqliteError {
+    var rest = sql
+    while rest != "" {
+      let statement, after = try self.compile(rest)
+      if statement is not null {
+        try statement.execute()
+      }
+      rest = after
+    }
+  }
+  /**
+   * Runs `body` with all its changes made together: if it ends with an error, none are, and the
+   * error is thrown on. Inside another transaction it undoes only its own changes.
+   */
+  func transaction(body: func() throws Error) throws Error {
+    var begin = "begin immediate"
+    var commit = "commit"
+    var undo = "rollback"
+    if self.inTransaction() {
+      begin = "savepoint lesma_transaction"
+      commit = "release lesma_transaction"
+      undo = "rollback to lesma_transaction"
+    }
+    try self.execute(begin)
+    try {
+      try body()
+      try self.execute(commit)
+    } catch error {
+      // Some errors (a full disk) have ended the transaction already.
+      if self.inTransaction() {
+        try? self.execute(undo)
+        if undo != "rollback" {
+          try? self.execute(commit)
+        }
+      }
+      throw error
+    }
+  }
+  /** Whether a transaction is running. */
+  func inTransaction() -> bool {
+    return sqlite3_get_autocommit(self.connection.handle) == 0
+  }
+  /** The id (`integer primary key`, or `rowid`) of the row that was inserted last. */
+  func lastInsertId() -> int {
+    return sqlite3_last_insert_rowid(self.connection.handle)
+  }
+  /** How long a statement waits for another connection to be done, before it is an error. */
+  func setBusyTimeout(seconds: float) {
+    sqlite3_busy_timeout(self.connection.handle, (seconds * 1000.0) as int32)
+  }
+  // The first statement of `sql` (null when there are only spaces and comments), and the text
+  // after it.
+  private func compile(sql: str) throws SqliteError -> (Statement?, str) {
+    if sql.contains("\0") {
+      throw SqliteError("a statement with a zero byte", 1, sql)
+    }
+    var handle = 0
+    var tail = 0
+    let text = sql.cstr()
+    if sqlite3_prepare_v2(self.connection.handle, text, (sql.len() + 1) as int32, &handle, &tail)
+      != 0 {
+      throw self.connection.failure(sql)
+    }
+    let rest = sql.slice(tail - (text as int))
+    if handle == 0 {
+      return (null, rest)
+    }
+    return (Statement(self.connection, sql, handle as *int8), rest)
+  }
+}
+
+/**
+ * Opens the database in a file, which is made when there is none.
+ *
+ * @param path The file, or ":memory:" for a database that lasts as long as it is open.
+ * @param readOnly Whether to open a file that exists, for reading only.
+ */
+export func open(path: str, readOnly: bool = false) throws SqliteError -> Database {
+  var flags = OPEN_READWRITE | OPEN_CREATE | OPEN_FULLMUTEX
+  if readOnly {
+    flags = OPEN_READONLY | OPEN_FULLMUTEX
+  }
+  var handle = 0
+  let result = sqlite3_open_v2(path.cstr(), &handle, flags as int32, 0 as *int8)
+  if handle == 0 {
+    throw SqliteError("${path}: ${str(sqlite3_errstr(result))}", result as int)
+  }
+  let connection = Connection(handle as *int8)
+  if result != 0 {
+    throw SqliteError("${path}: ${connection.failure().reason}", connection.failure().code)
+  }
+  sqlite3_extended_result_codes(connection.handle, 1)
+  sqlite3_busy_timeout(connection.handle, 5000)
+  return Database(connection)
+}

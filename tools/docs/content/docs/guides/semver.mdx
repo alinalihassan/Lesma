@@ -1,0 +1,81 @@
+---
+title: Semantic Versions
+description: Parse, compare and increase versions like 1.4.2, and check them against ranges like ^1.4.
+---
+
+The `semver` module reads versions as [semver.org](https://semver.org) defines them, and ranges of them as npm writes them. This page covers comparing versions, the next version, and ranges.
+
+## Comparing versions
+
+As text, `1.10.0` comes before `1.9.0`. As versions they compare by their numbers, and a prerelease comes before its release:
+
+```les
+import semver
+from semver import Version
+
+var versions: list<Version> = []
+for text in ["1.10.0", "1.9.0", "2.0.0", "2.0.0-beta.1"] {
+  versions.push(try semver.parse(text))
+}
+versions.sort(func(a: Version, b: Version) => a < b)
+for version in versions {
+  print(version)
+}
+```
+
+`semver.parse` takes a `v` in front and throws a `SemverError` for text that is not a version. A `Version` has `major`, `minor`, `patch`, `prerelease` (a list of its parts) and `build`. The build metadata after a `+` does not count when versions are compared.
+
+## The next version
+
+```les
+import semver
+
+let version = try semver.parse("1.4.2")
+print(version.nextPatch())
+print(version.nextMinor())
+print(version.nextMajor())
+```
+
+For a prerelease they give the release it leads to, if that is large enough: `nextMajor()` of `2.0.0-beta.1` is `2.0.0`.
+
+## Ranges
+
+`semver.satisfies` answers whether a version is in a range:
+
+```les
+import semver
+
+print(try semver.satisfies("1.9.3", "^1.4"))
+print(try semver.satisfies("2.0.0", "^1.4"))
+```
+
+| Range | Versions in it |
+| --- | --- |
+| `1.4.2` | Only that one |
+| `^1.4.2` | From 1.4.2, before 2.0.0 (`^0.4.2`: before 0.5.0, `^0.0.2`: before 0.0.3) |
+| `~1.4.2` | From 1.4.2, before 1.5.0 |
+| `1.4`, `1.4.x` | Every 1.4 |
+| `*` | Every version |
+| `>=1.2 <3` | All that every part has |
+| `1.2 - 2.4` | From 1.2.0 to the last 2.4 |
+| `^1.4 \|\| ^3` | What either one has |
+
+A prerelease is in a range only if the range names a prerelease of the same version: `^1.4.0` does not have `1.5.0-beta`, and `>=1.5.0-alpha` does.
+
+To check many versions, or to pick one, read the range once:
+
+```les
+import semver
+from semver import Version
+
+var versions: list<Version> = []
+for text in ["1.3.0", "1.4.1", "1.9.0", "2.0.0"] {
+  versions.push(try semver.parse(text))
+}
+let wanted = try semver.parseRange("^1.4")
+print(wanted.contains(versions[0]))
+let newest = wanted.newest(versions)
+if newest is not null {
+  print(newest)
+}
+```

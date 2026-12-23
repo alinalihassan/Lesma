@@ -87,9 +87,12 @@ print("done")
 | Module | What it has | Guide |
 | --- | --- | --- |
 | `json` | `json.parse` and safe reads (`doc["a"]["b"].asStr()`), `json.encode`, files, and `@derive(Json)` classes | [JSON](/docs/guides/json) |
+| `compress` | Compress and decompress: `compress.gzip`, `compress.gunzip`, zlib, raw DEFLATE | [Compression](/docs/guides/compress) |
+| `sqlite` | Databases in a file: queries, transactions, rows as objects | [SQLite](/docs/guides/sqlite) |
 | `csv` | Rows and tables of comma-separated values: `csv.parse`, `csv.parseTable`, `csv.encode`, files | [CSV](/docs/guides/csv) |
 | `toml` | Configuration files: `toml.parse`, `toml.encode`, and `@derive(Json)` classes | [TOML](/docs/guides/toml) |
 | `argparse` | `Command`: arguments, options, flags, subcommands and `--help` | [Command-Line Arguments](/docs/guides/argparse) |
+| `log` | Log lines with levels and fields, as text or JSON: `log.info`, `log.child` | [Logging](/docs/guides/log) |
 | `math` | Rounding, powers, roots, logarithms, trigonometry, `min`/`max`/`clamp`, integer functions, statistics over lists, and constants such as `pi` and `e` | [Math](/docs/guides/math) |
 | `bigint` | `BigInt` arbitrary-precision integers: arithmetic, modular powers/inverses, roots, shifts, and base conversion | [Big Integers](/docs/guides/bigint) |
 | `time` | `sleep(seconds)` and clocks | [Random, Time and Sleep](/docs/guides/random-time-and-sleep#sleeping) |
@@ -105,6 +108,9 @@ print("done")
 | `random` | Seedable random numbers, shuffling and sampling | [Random](/docs/guides/random) |
 | `hash` | SHA-256/512, SHA-1, MD5, HMAC, CRC-32 | [Hashing](/docs/guides/hashing) |
 | `base64` | Standard and URL-safe Base64 | [Base64](/docs/guides/base64) |
+| `uuid` | Unique identifiers: `uuid.v4`, `uuid.v7`, `uuid.v5` | [UUIDs](/docs/guides/uuid) |
+| `semver` | Parse and compare versions, and ranges like `^1.4` | [Semantic Versions](/docs/guides/semver) |
+| `diff` | Differences between two texts, and patches | [Diffs and Patches](/docs/guides/diff) |
 | `platform` | `os`, `arch` and `isUnix`: the target, known while compiling, so `if`/`match` on them compiles only its branch | [Platform](/docs/guides/platform) |
 | `thread` | `Task`, `spawn`, `parallelMap`, `blocking`, `Mutex`, `Condition`, `AtomicInt`, `Channel` | [Async and Threads](/docs/guides/threads) |
 | `test` | `expect` and its matchers, `assert` and `fail`, for the `@test` functions `lesma test` runs | [Testing](/docs/tooling/testing) |
@@ -130,7 +136,9 @@ See [Modules](/docs/language/modules) for how `import` and `from ... import` wor
   <Card title="Dates and Times" href="/docs/guides/datetime" />
   <Card title="Console Input and Output" href="/docs/guides/console-io" />
   <Card title="Command-Line Arguments" href="/docs/guides/argparse" />
+  <Card title="Logging" href="/docs/guides/log" />
   <Card title="JSON" href="/docs/guides/json" />
+  <Card title="Compression" href="/docs/guides/compress" />
   <Card title="CSV" href="/docs/guides/csv" />
   <Card title="TOML" href="/docs/guides/toml" />
   <Card title="Math" href="/docs/guides/math" />

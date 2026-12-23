@@ -1,0 +1,145 @@
+// The compress module: every format and level gives back what went in, data made by zlib itself is
+// read, and damaged data is an error.
+import compress
+import http
+from compress import CompressError
+from http import App, Context, Response
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print(what)
+    exit(1)
+  }
+}
+
+func noise(n: int, symbols: int) -> str {
+  var out = ""
+  var seed = 7
+  for _ in range(n) {
+    seed = seed * 1103515245 + 12345 & 0x7fffffff
+    out += chr((seed >> 16) % symbols)
+  }
+  return out
+}
+
+func fails(what: str, body: func() throws CompressError -> str) {
+  let message = try body() catch e {
+    "error: ${e.message()}"
+  }
+  check(message == "error: ${what}", "expected '${what}', got '${message}'")
+}
+
+func digit(byte: int) -> int {
+  if byte >= ord("a") {
+    return byte - ord("a") + 10
+  }
+  return byte - ord("0")
+}
+
+func unhex(text: str) -> str {
+  var out = ""
+  for i in range(text.len() / 2) {
+    out += chr(digit(text.byteAt(i * 2)) * 16 + digit(text.byteAt(i * 2 + 1)))
+  }
+  return out
+}
+let samples = [
+  "",
+  "a",
+  "abc",
+  "abcabcabcabcabcabcabc",
+  "x".repeat(100000),
+  "the quick brown fox jumps over the lazy dog. ".repeat(500),
+  noise(70000, 256),
+  noise(50000, 3),
+  noise(40000, 40) + "\0\0\0" + noise(40000, 40),
+  noise(30000, 200) + noise(30000, 200),
+]
+for i in range(samples.len()) {
+  let data = samples[i]
+  for level in range(10) {
+    check((try! compress.gunzip(compress.gzip(data, level))) == data, "gzip ${i} ${level}")
+    check((try! compress.unzlib(compress.zlib(data, level))) == data, "zlib ${i} ${level}")
+    check((try! compress.inflate(compress.deflate(data, level))) == data, "deflate ${i} ${level}")
+  }
+}
+check(compress.gzip("x".repeat(100000)).len() < 200, "runs are short")
+check(compress.gzip(samples[6]).len() < 70000 + 100, "data without patterns hardly grows")
+
+// Made by zlib: a dynamic block, a fixed one, a stored one, and gzip with a name and two members.
+let banana = "banana bandana "
+var squares = ""
+for i in range(60) {
+  squares += "${i} squared is ${i * i}\n"
+}
+let packedSquares = unhex(
+  "78da5dd33b6ec4300c45d19eabf012c48f286b390192226532c8fef3dce94e4943208fa8e771bd7efe3e7ebf3e"
+    + "afefd735cccfd22dceb22ccf725be170db3ceb98d6679d6d0bddb6dd67dd65fbac6f371f1830c4a32f740644af"
+    + "324fb2b639a1bbcd4995d59b789d01376ef5013843b336afa88dc15c3207cc553ac3b5de6501f38c6d01f35c6d"
+    + "0173cb1c30f77306e6f5f481793db3b8667912e62d73c2bc75afe49e872e9f5cf4d086929b76ad31279f4cee6c"
+    + "7ed28324e09e7ab5bcdf5e561341f7a9f72f66a4852f86a495a4a27e296c45fdad3cd65b4e14d9625086f4c5a4"
+    + "b8825f8c4a0cf5823e726822f451c36d0ea64efa097df4730afa58ea3593e1d4c4097dece787843e1ffde44fa9"
+    + "4ddb5c6fb1562f263db5afc9a897b6fa0fd2203b59",
+)
+check((try! compress.unzlib(packedSquares)) == squares, "dynamic block")
+check((try! compress.inflate(unhex("4b4c4a0600"))) == "abc", "fixed block")
+check((try! compress.inflate(unhex("010300fcff616263"))) == "abc", "stored block")
+let named = unhex("1f8b0808000000000003612e74787400")
+  + unhex("4b4c4a0600")
+  + unhex("c241243503000000")
+check((try! compress.gunzip(named)) == "abc", "a file name")
+check(
+  (try! compress.gunzip(named + compress.gzip(banana) + "\0\0\0")) == "abc" + banana,
+  "two members",
+)
+
+let good = compress.gzip(samples[5])
+fails("not gzip data", func() -> str => try compress.gunzip("hello"))
+fails("not zlib data", func() -> str => try compress.unzlib("hello"))
+fails(
+  "the compressed data ends too early",
+  func() -> str => try compress.gunzip(good.slice(0, good.len() / 2)),
+)
+fails("the compressed data ends too early", func() -> str => try compress.inflate(""))
+var damaged = good
+damaged[good.len() - 6] = chr(good.byteAt(good.len() - 6) ^ 1)
+fails("the data does not match its checksum", func() -> str => try compress.gunzip(damaged))
+fails("a block of an unknown kind", func() -> str => try compress.inflate("\x07"))
+fails("a match that starts before the data", func() -> str => try compress.inflate(unhex("030200")))
+fails(
+  "there is more after the compressed data",
+  func() -> str => try compress.inflate(unhex("4b4c4a060000")),
+)
+fails(
+  "the data takes more than 1000 bytes decompressed",
+  func() -> str => try compress.gunzip(good, 1000),
+)
+check((try! compress.gunzip(good, samples[5].len())) == samples[5], "just within the limit")
+
+// A flipped bit is an error, or one that means nothing (a time, the padding after the last block).
+for i in range(good.len()) {
+  var broken = good
+  broken[i] = chr(good.byteAt(i) ^ 1 << i % 8)
+  let out = try? compress.gunzip(broken, 1000000)
+  check(out is null or out == samples[5], "a flipped bit went unnoticed at ${i}")
+}
+
+let app = App()
+app.use(http.compress())
+app.get("/long", func(c: Context) -> Response => c.text(samples[5]))
+app.get("/short", func(c: Context) -> Response => c.text("short"))
+app.get("/image", func(c: Context) -> Response => c.body(samples[5], 200, "image/png"))
+let packed = app.request("/long", "GET", "", {"Accept-Encoding": "br, gzip;q=0.8"})
+check(packed.getHeader("Content-Encoding") == "gzip", "compressed response")
+check(packed.getHeader("Vary") == "Accept-Encoding", "Vary")
+check((try! compress.gunzip(packed.body)) == samples[5], "compressed body")
+for accepted in ["", "br", "gzip;q=0"] {
+  let plain = app.request("/long", "GET", "", {"Accept-Encoding": accepted})
+  check(
+    plain.getHeader("Content-Encoding") is null and plain.body == samples[5],
+    "plain for '${accepted}'",
+  )
+}
+check(app.request("/short", "GET", "", {"Accept-Encoding": "gzip"}).body == "short", "short body")
+check(app.request("/image", "GET", "", {"Accept-Encoding": "*"}).body == samples[5], "image")
+print("ok")

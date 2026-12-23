@@ -1,0 +1,107 @@
+// Workers take queued tasks many at a time: a task that waits for one queued behind it, or runs
+// for long, must not hold up the others, and what a task captured goes away with it.
+import platform
+from platform import OS
+from thread import AtomicInt, Channel, Task, spawn
+
+let gone = AtomicInt(0)
+
+class Held {
+  var value: int
+
+  func new(value: int) {
+    self.value = value
+  }
+  func deinit() {
+    gone.add(1)
+  }
+}
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print(what)
+    exit(1)
+  }
+}
+
+func waitForLater() {
+  // Each task joins the one spawned after it.
+  let tasks: Channel<Task<int>> = Channel<Task<int>>()
+  var outer: list<Task<int>> = []
+  for i in range(300) {
+    outer
+      .push(spawn(func() -> int => (tasks.recv() ?? spawn(func() -> int => -1000000)).join() + 1))
+  }
+  for i in range(300) {
+    tasks.send(spawn(func() -> int => i))
+  }
+  var total = 0
+  for t in outer {
+    total += t.join()
+  }
+  check(total == 299 * 300 / 2 + 300, "waiting for later tasks")
+}
+
+func longAmongShort() {
+  let release = Channel<int>()
+  let long = spawn(func() -> int => release.recv() ?? 0)
+  var short: list<Task<int>> = []
+  for i in range(1000) {
+    short.push(spawn(func() -> int => i))
+  }
+  var total = 0
+  for t in short {
+    total += t.join()
+  }
+  release.send(7)
+  check(total == 499500 and long.join() == 7, "a long task among short ones")
+}
+
+func nested(depth: int) -> int {
+  if depth == 0 {
+    return 1
+  }
+  let left = spawn(func() -> int => nested(depth - 1))
+  let right = spawn(func() -> int => nested(depth - 1))
+  return left.join() + right.join()
+}
+
+async func count(n: int) -> int {
+  if n == 0 {
+    return 0
+  }
+  return await count(n - 1) + 1
+}
+
+func captures() {
+  var tasks: list<Task<int>> = []
+  for i in range(500) {
+    let held = Held(i)
+    tasks.push(spawn(func() -> int => held.value))
+  }
+  var total = 0
+  for t in tasks {
+    total += t.join()
+  }
+  check(total == 499 * 500 / 2, "captured values")
+}
+
+// On the one thread of a WebAssembly program, a task that holds it waiting for a channel cannot
+// let the sender run.
+if platform.os != OS.Wasm {
+  waitForLater()
+  longAmongShort()
+}
+check(nested(8) == 256, "tasks that spawn and join")
+captures()
+check(gone.load() == 500, "captured objects are gone once their tasks are done")
+var counters: list<Task<int>> = []
+for i in range(100) {
+  counters.push(count(i))
+}
+var sum = 0
+for t in counters {
+  sum += t.join()
+}
+check(sum == 4950, "async functions")
+print("ok")

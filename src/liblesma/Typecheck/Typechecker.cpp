@@ -634,7 +634,8 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
     if (classPointeeOrSelf(leftTy)->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS}) ||
         classPointeeOrSelf(rightTy)->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS})) {
       // A call's class result is `*C`, a variable's `C`: the same class (`xs == f()`).
-      if (classPointeeOrSelf(leftTy) != classPointeeOrSelf(rightTy)) {
+      // An importer may hold another copy of the same class or enum.
+      if (!classPointeeOrSelf(leftTy)->isEqual(classPointeeOrSelf(rightTy))) {
         // `b == "a"` with `b` a byte (`s.bytes()[i]`, `s.byteAt(i)`): a number and a str.
         bool const byteAndStr = (leftTy->is(BaseType::TY_INT) && isStdStrClassType(rightTy)) ||
                                 (rightTy->is(BaseType::TY_INT) && isStdStrClassType(leftTy));

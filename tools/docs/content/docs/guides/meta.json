@@ -9,9 +9,12 @@
     "fs",
     "os",
     "argparse",
+    "log",
     "json",
     "csv",
     "toml",
+    "sqlite",
+    "compress",
     "requests",
     "http",
     "net",
@@ -24,6 +27,9 @@
     "random-time-and-sleep",
     "hashing",
     "base64",
+    "uuid",
+    "semver",
+    "diff",
     "platform",
     "threads"
   ]

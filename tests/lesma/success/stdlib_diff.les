@@ -1,0 +1,93 @@
+// The diff module: changes that rebuild both texts, unified patches, and applying them.
+import diff
+import random
+from diff import Change, Kind
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print(what)
+    exit(1)
+  }
+}
+
+func signs(changes: list<Change>) -> str {
+  var out = ""
+  for change in changes {
+    out += change.sign() + change.text.trim()
+  }
+  return out
+}
+check(signs(diff.lines("a\nb\nc\n", "a\nx\nc\nd\n")) == " a-b+x c+d", "lines")
+check(
+  signs(diff.items(["a", "b", "c", "a", "b", "b", "a"], ["c", "b", "a", "b", "a", "c"])).len()
+    == 18,
+  "the fewest changes",
+)
+check(diff.lines("", "").len() == 0, "nothing")
+check(signs(diff.lines("", "a")) == "+a", "from nothing")
+
+let words = diff.words("let x = old_name(1)", "let x = new_name(1, 2)")
+check(words[1] == Change(Kind.Removed, "old_name"), "a word is ${words[1].text}")
+check(words[words.len() - 1] == Change(Kind.Same, ")"), "the last word")
+
+// The last line without a line break is another line than the same one with it.
+let patch = diff.unified("a\nb\nc", "a\nb\nc\n", "x", "y", 1)
+check(patch == "--- x\n+++ y\n@@ -2,2 +2,2 @@\n b\n-c\n\\ No newline at end of file\n+c\n", patch)
+check(diff.unified("same\n", "same\n") == "", "no change")
+check(diff.unified("", "a\n", "x", "y") == "--- x\n+++ y\n@@ -0,0 +1 @@\n+a\n", "a new file")
+
+// Changes far apart are hunks of their own, close ones share one.
+var numbers: list<str> = []
+for i in range(1, 31) {
+  numbers.push("${i}")
+}
+let before = "\n".join(numbers)
+numbers[4] = "five"
+numbers[10] = "eleven"
+numbers[24] = "twentyfive"
+let two = diff.unified(before, "\n".join(numbers))
+check(
+  two.contains("@@ -2,13 +2,13 @@")
+    and two.contains("@@ -22,7 +22,7 @@")
+    and two.count("@@ -") == 2,
+  two,
+)
+
+func refused(text: str, patch: str) -> bool {
+  let done = try? diff.apply(text, patch)
+  return done is null
+}
+check(refused("a\n", "@@ -1 +1 @@\n-b\n+c\n"), "another line")
+check(refused("a\n", "@@ -5 +5 @@\n-a\n+c\n"), "past the end")
+check(refused("a\n", "@@ -1,2 +1 @@\n-a\n"), "half a hunk")
+check(refused("a\n", "@@ -x +1 @@\n-a\n"), "not a number")
+check(refused("a\n", "nonsense"), "not a patch")
+check((try diff.apply("a\n", "")) == "a\n", "an empty patch")
+
+func text() -> str {
+  var out = ""
+  for _ in range(random.randInt(0, 12)) {
+    out += "${random.randInt(0, 4)}\n"
+  }
+  if random.randInt(0, 2) == 0 and out != "" {
+    return out.slice(0, out.len() - 1)
+  }
+  return out
+}
+for round in range(300) {
+  let from1 = text()
+  let to1 = text()
+  var old = ""
+  var changed = ""
+  for change in diff.lines(from1, to1) {
+    if change.kind != Kind.Added {
+      old += change.text
+    }
+    if change.kind != Kind.Removed {
+      changed += change.text
+    }
+  }
+  check(old == from1 and changed == to1, "changes of '${from1}' and '${to1}'")
+  let made = diff.unified(from1, to1, "a", "b", round % 4)
+  check((try diff.apply(from1, made)) == to1, "patch of '${from1}' and '${to1}'")
+}

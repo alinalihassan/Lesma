@@ -1,0 +1,12 @@
+export enum Kind {
+  Round
+  Square
+}
+
+export class Shape {
+  let kind: Kind
+}
+
+export func shapes() -> list<Shape> {
+  return [Shape(Kind.Round), Shape(Kind.Square)]
+}

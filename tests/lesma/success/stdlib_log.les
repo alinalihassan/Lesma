@@ -1,0 +1,74 @@
+// The log module: levels, fields, child loggers, both formats, and lines that stay one line.
+import json
+import log
+from log import Format, Level, Logger
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print(what)
+    exit(1)
+  }
+}
+var lines: list<str> = []
+
+// The last line without its time.
+func last() -> str {
+  let line = lines[lines.len() - 1]
+  check(
+    line[4] == "-" and line[10] == "T" and line[23] == "Z" and line[24] == " ",
+    "time in ${line}",
+  )
+  return line.slice(25)
+}
+
+log.setOutput(func(line: str) {
+      lines.push(line)
+    })
+log.setLevel(Level.Info)
+log.info("listening", {"port": 3000, "host": "localhost", "tls": false, "load": 0.5, "none": null})
+check(last() == "INFO  listening port=3000 host=localhost tls=false load=0.5 none=null", last())
+log.debug("left out")
+check(lines.len() == 1 and not log.isEnabled(Level.Debug), "debug lines are left out")
+log.warn("low disk")
+check(last() == "WARN  low disk", last())
+log.error("failed", {"error": "no such file", "path": "", "at": [1, 2], "a=b": "c=d"})
+check(last() == "ERROR failed error=\"no such file\" path=\"\" at=[1,2] a=b=\"c=d\"", last())
+log.info("two\nlines\t\x01", {"text": "a\nb"})
+check(last() == "INFO  two\\nlines\\t\\x01 text=\"a\\nb\"", last())
+
+let request = log.child({"request": 7, "user": "ada"})
+request.info("done", {"ms": 12, "user": "alan"})
+check(last() == "INFO  done request=7 user=alan ms=12", last())
+request.child({"step": 2}).info("nested")
+check(last() == "INFO  nested request=7 user=ada step=2", last())
+log.info("plain")
+check(last() == "INFO  plain", last())
+
+log.setLevel(Level.Debug)
+request.debug("now")
+check(last() == "DEBUG now request=7 user=ada", last())
+log.setLevel(Level.Off)
+request.error("nothing")
+check(last() == "DEBUG now request=7 user=ada", last())
+log.setLevel(Level.Info)
+
+log.setFormat(Format.Json)
+request.warn("slow \"query\"", {"ms": 1200, "level": "mine"})
+let record = try json.parse(lines[lines.len() - 1])
+check(
+  record["level"].asStr() == "warn" and record["message"].asStr() == "slow \"query\"",
+  "JSON line",
+)
+check(record["request"].asInt() == 7 and record["ms"].asInt() == 1200, "JSON fields")
+check((record["time"].asStr() ?? "").len() == 24, "JSON time")
+
+// A logger of its own does not share settings.
+let other = Logger()
+var count = 0
+other.setOutput(func(line: str) {
+      count += 1
+    })
+other.info("separate")
+check(count == 1 and lines.len() == 9, "separate loggers: ${count} ${lines.len()}")
+check(log.parseLevel("WARN") == Level.Warn and log.parseLevel("loud") is null, "parseLevel")
+print("ok")

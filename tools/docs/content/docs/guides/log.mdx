@@ -1,0 +1,80 @@
+---
+title: Logging
+description: Write log lines with a level and fields, as text for people or JSON for programs.
+---
+
+The `log` module writes one line for each thing your program reports, with the time, how much it matters, and fields that say what it is about. This page covers levels, fields, loggers for a part of a program, and where the lines go.
+
+## Writing lines
+
+There is a function for each level. The second argument holds the fields, whose values are anything JSON can hold:
+
+```les
+import log
+
+log.info("listening", {"port": 3000})
+log.warn("disk almost full", {"free": 0.04, "path": "/var"})
+log.error("could not save", {"error": "no space left on device"})
+```
+
+Lines go to standard error and look like this:
+
+```text
+2026-01-02T03:04:05.678Z INFO  listening port=3000
+```
+
+A line break in a message or a field is written as `\n`, so one call is always one line.
+
+## Levels
+
+`log.debug` lines are left out unless you ask for them. `log.setLevel` says which lines to write, and starting a program with the environment variable `LOG_LEVEL` (`debug`, `info`, `warn`, `error` or `off`) does the same without changing it:
+
+```les
+import log
+from log import Level
+
+log.setLevel(Level.Debug)
+if log.isEnabled(Level.Debug) {
+  log.debug("cache", {"entries": 128})
+}
+```
+
+## Fields for many lines
+
+`log.child(fields)` gives a `Logger` that adds its fields to every line, such as the request a server is working on:
+
+```les
+import log
+
+let request = log.child({"request": 7, "user": "ada"})
+request.info("started")
+request.info("done", {"ms": 12})
+```
+
+## JSON
+
+Services that collect logs read JSON. Each line is then an object with `time`, `level`, `message` and your fields:
+
+```les
+import log
+from log import Format
+
+log.setFormat(Format.Json)
+log.info("listening", {"port": 3000})
+```
+
+## Other places
+
+`log.setOutput` calls a function with each line instead of writing it. `Logger()` makes a logger with settings of its own:
+
+```les
+from log import Logger
+
+var kept: list<str> = []
+let audit = Logger()
+audit.setOutput(func(line: str) {
+  kept.push(line)
+})
+audit.info("signed in", {"user": "ada"})
+print(kept.len())
+```

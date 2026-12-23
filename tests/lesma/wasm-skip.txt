@@ -5,3 +5,4 @@ fork_child_process  # WebAssembly has no processes (no fork)
 stdlib_net_tcp  # sockets and fork; WebAssembly has neither
 stdlib_requests_local  # sockets and fork (tests/lesma/wasm-host/requests_client.les checks requests)
 stdlib_http_server  # serves over sockets and calls it with libcurl (func extern "curl")
+stdlib_sqlite  # the system's SQLite library (func extern "sqlite3")

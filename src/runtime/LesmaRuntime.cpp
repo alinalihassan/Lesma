@@ -218,7 +218,7 @@ extern "C" void __lesma_rt_str_destroy(void* payload) noexcept {
 
 // A runtime string whose bytes `__lesma_rt_str_append_in_place` moved out of its block into a
 // buffer of their own: that buffer goes too.
-extern "C" void __lesma_rt_str_destroy_ext(void* payload) noexcept {
+extern "C" auto __lesma_rt_str_destroy_ext(void* payload) noexcept -> void {
   slabFree(static_cast<LesmaStrPayload*>(payload)->storage);
   __lesma_rt_str_destroy(payload);
 }

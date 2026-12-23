@@ -1,0 +1,61 @@
+---
+title: UUIDs
+description: Make and read UUIDs, identifiers that are unique without asking a server for one.
+---
+
+The `uuid` module makes UUIDs, the 128-bit identifiers written like `f81d4fae-7dec-11d0-a765-00a0c91e6bf6`. This page covers which kind to pick, and how to read one from text.
+
+## Making one
+
+```les
+import uuid
+
+print(uuid.v4())
+print(uuid.v7())
+print(uuid.v5(uuid.DNS, "example.com"))
+```
+
+| Function | What it gives | Use it for |
+| --- | --- | --- |
+| `uuid.v4()` | A random one | Anything, and whenever nobody should learn something from it |
+| `uuid.v7()` | The time in milliseconds, then random bits | Keys of database rows: new ones sort after older ones |
+| `uuid.v5(namespace, name)` | The same one for the same namespace and name | An identifier for something that already has a name |
+| `uuid.none()` | The one with only zeros | A place that needs a UUID and has none |
+
+The random bits come from the operating system. Two made by `v7` in the same millisecond have no order between them.
+
+`uuid.DNS` and `uuid.URL` are the standard namespaces for domain names and URLs. Any other UUID can be a namespace too.
+
+## Reading one
+
+`uuid.parse` takes the usual form in upper or lower case, also without the dashes, in braces, or after `urn:uuid:`. It returns `null` for anything else:
+
+```les
+import uuid
+
+let id = uuid.parse("01941F29-7C00-7AAA-8AAA-AAAAAAAAAAAA")
+if id is not null {
+  print(id)
+  print(id.version())
+  print(id.unixMillis() ?? 0)
+}
+print(uuid.parse("not one") == null)
+```
+
+`unixMillis()` is when a version 7 was made, and `null` for the other kinds.
+
+## Using one
+
+UUIDs with the same value are equal, `<` and `>` order them, and they can be the keys of a dict. `str()`, `print` and `"${id}"` give the usual form, `hex()` the digits without dashes, and `bytes()` the 16 bytes:
+
+```les
+import uuid
+from uuid import Uuid
+
+var names: dict<Uuid, str> = {}
+let id = uuid.v4()
+names[id] = "Ada"
+print(names[id])
+print(id.hex().len())
+print(id.bytes().len())
+```
