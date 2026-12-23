@@ -420,7 +420,8 @@ private:
     }
     if (const auto* intrinsic = std::get_if<CallIntrinsic>(&expr.payload)) {
       return intrinsic->id != IntrinsicId::BufferGet &&
-             intrinsic->id != IntrinsicId::BufferGetUnchecked;
+             intrinsic->id != IntrinsicId::BufferGetUnchecked &&
+             intrinsic->id != IntrinsicId::StrOfByte;
     }
     return std::visit(
         [](const auto& p) -> bool {
@@ -432,9 +433,9 @@ private:
                    std::is_same_v<T, UnionWrap> || std::is_same_v<T, UnionExtract> ||
                    std::is_same_v<T, EnumPayload> || std::is_same_v<T, AnyUnbox> ||
                    std::is_same_v<T, TraitBox> || std::is_same_v<T, ConstNull> ||
-                   std::is_same_v<T, FuncRef> || std::is_same_v<T, SelfClosure> ||
-                   std::is_same_v<T, BlockExpr> || std::is_same_v<T, ErrorCheck> ||
-                   std::is_same_v<T, TraitUnbox>);
+                   std::is_same_v<T, ConstStr> || std::is_same_v<T, FuncRef> ||
+                   std::is_same_v<T, SelfClosure> || std::is_same_v<T, BlockExpr> ||
+                   std::is_same_v<T, ErrorCheck> || std::is_same_v<T, TraitUnbox>);
         },
         expr.payload);
   }
@@ -473,7 +474,6 @@ auto isQuietOperation(const Program& program, const Function& fn, ExprId id) -> 
       return buffer != nullptr && !isArcManagedType(buffer->getElementType());
     }
     // Each runs, or hands on, code of the program's.
-    case IntrinsicId::Hash:
     case IntrinsicId::Describe:
     case IntrinsicId::ThreadSpawn:
     case IntrinsicId::ThreadAtExit:

@@ -432,8 +432,8 @@ auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
       } else if (!isSupportedUnionMemberType(t)) {
         throw TypeCheckError(
             node->getSpan(),
-            "Union member type `{}` is not supported (allowed: int, float, float32, bool, enum, "
-            "and class types — e.g. str, list<U>, your own classes, or enums)",
+            "Union member type `{}` is not supported (allowed: int, float, float32, bool, tuple, "
+            "enum, and class types — e.g. str, list<U>, your own classes, or enums)",
             t->toString());
       }
     }

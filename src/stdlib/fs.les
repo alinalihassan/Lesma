@@ -178,9 +178,9 @@ export func readText(path: str) throws IoError -> str {
     throw error
   }
   fclose(stream)
-  let text = str(buffer as cstr, n)
-  free(buffer)
-  return text
+  buffer = realloc(buffer, n + 1)
+  __cstr_byte_set(buffer as cstr, n, 0 as uint8)
+  return str.__adopt(buffer as cstr, n)
 }
 
 /**

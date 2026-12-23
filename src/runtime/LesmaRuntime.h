@@ -17,6 +17,16 @@ struct LesmaStrPayload {
   int64_t length;
 };
 
+/// The string `chr(b)` and `s[i]` give: a static object per byte value (`__lesma_rt_byte_strings`),
+/// with a count nothing brings near zero. LlvmTypeLayout::emitStrOfByte finds one by its index.
+struct LesmaByteStr {
+  int64_t refCount;
+  void (*destroyFn)(void*);
+  LesmaStrPayload str;
+  char bytes[8];
+};
+extern LesmaByteStr __lesma_rt_byte_strings[256];
+
 /// Matches Lesma's `__buffer<T>` payload layout (`{ ptr data, i64 length, i64 capacity }`).
 struct LesmaBufferPayload {
   void* data;

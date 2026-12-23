@@ -1,0 +1,709 @@
+// Command-line arguments: say what a program takes, and get it parsed and checked, with `--help`.
+//
+//   import argparse
+//
+//   let app = argparse.Command("greet", "Says hello.")
+//   app.argument("name", "Who to greet")
+//   app.option("times", "n", "How often").integer().default("1")
+//   app.flag("loud", "l", "Shout")
+//
+//   let given = app.parse()
+//   for _ in range(given.getInt("times")) {
+//     print("Hello, ${given["name"]}")
+//   }
+
+/** What is wrong with the arguments a program was given. */
+export class ArgumentError impl Error, Display {
+  /** What is wrong, e.g. "--times needs a whole number, not 'x'". */
+  var reason: str
+  /** The command the arguments were for, e.g. "git remote". */
+  var command: str
+
+  func new(reason: str, command: str) {
+    self.reason = reason
+    self.command = command
+  }
+
+  func message() -> str {
+    return self.reason
+  }
+
+  func str() -> str {
+    return self.reason
+  }
+}
+
+enum Kind {
+  Flag
+  Option
+  Argument
+  Rest
+}
+
+// Stops the program over a mistake in the program itself, not in its arguments.
+func misuse(message: str) {
+  eprint("argparse: ${message}")
+  exit(1)
+}
+
+/**
+ * One flag, option or argument of a command. The methods say more about it and return it, so
+ * they chain: `app.option("jobs", "j", "How many at once").integer().default("4")`.
+ */
+export class Parameter {
+  private let kind: Kind
+  private let name: str
+  private let short: str
+  private let help: str
+  private var fallback: str? = null
+  private var allowed: list<str> = []
+  private var valueName: str
+  private var isInteger = false
+  private var isFloat = false
+  private var isRequired = false
+
+  func new(kind: Kind, name: str, short: str, help: str) {
+    self.kind = kind
+    self.name = name
+    self.short = short
+    self.help = help
+    self.valueName = name
+    self.isRequired = kind == Kind.Argument
+  }
+
+  /** The value when none is given; an argument with a default may be left out. */
+  func default(value: str) -> Parameter {
+    self.fallback = value
+    self.isRequired = false
+    return self
+  }
+
+  /** Makes an argument one that may be left out. */
+  func optional() -> Parameter {
+    self.isRequired = false
+    return self
+  }
+
+  /** Makes an option one that has to be given. */
+  func required() -> Parameter {
+    self.isRequired = true
+    return self
+  }
+
+  /** The value has to be a whole number. */
+  func integer() -> Parameter {
+    self.isInteger = true
+    return self
+  }
+
+  /** The value has to be a number. */
+  func number() -> Parameter {
+    self.isFloat = true
+    return self
+  }
+
+  /** The value has to be one of `values`. */
+  func choices(values: list<str>) -> Parameter {
+    self.allowed = values
+    return self
+  }
+
+  /** What the help calls the value: `--output <file>` for `placeholder("file")`. */
+  func placeholder(name: str) -> Parameter {
+    self.valueName = name
+    return self
+  }
+
+  func __is(kind: Kind) -> bool {
+    return self.kind == kind
+  }
+
+  func __isNamed() -> bool {
+    return self.kind == Kind.Flag or self.kind == Kind.Option
+  }
+
+  func __name() -> str {
+    return self.name
+  }
+
+  func __short() -> str {
+    return self.short
+  }
+
+  func __default() -> str? {
+    return self.fallback
+  }
+
+  func __required() -> bool {
+    return self.isRequired
+  }
+
+  // How errors name it.
+  func __label() -> str {
+    if self.__isNamed() {
+      return "--${self.name}"
+    }
+    return "<${self.valueName}>"
+  }
+
+  // How the usage line shows an argument.
+  func __usage() -> str {
+    if self.kind == Kind.Rest {
+      return "[${self.valueName}...]"
+    }
+    if self.isRequired {
+      return "<${self.valueName}>"
+    }
+    return "[${self.valueName}]"
+  }
+
+  // The first column of the help.
+  func __spelling() -> str {
+    if not self.__isNamed() {
+      return self.__usage()
+    }
+    var text = "    --${self.name}"
+    if not self.short.isEmpty() {
+      text = "-${self.short}, --${self.name}"
+    }
+    if self.kind == Kind.Option {
+      text += " <${self.valueName}>"
+    }
+    return text
+  }
+
+  // The second one.
+  func __describe() -> str {
+    var notes: list<str> = []
+    if not self.allowed.isEmpty() {
+      notes.push("one of ${", ".join(self.allowed)}")
+    }
+    let fallback = self.fallback
+    if fallback != null {
+      notes.push("default ${fallback}")
+    }
+    if self.isRequired and self.kind == Kind.Option {
+      notes.push("required")
+    }
+    if notes.isEmpty() {
+      return self.help
+    }
+    return "${self.help} (${"; ".join(notes)})"
+  }
+
+  // What is wrong with `value`, or null.
+  func __problem(value: str) -> str? {
+    if self.isInteger and value.parseInt() == null {
+      return "${self.__label()} needs a whole number, not '${value}'"
+    }
+    if self.isFloat and value.parseFloat() == null {
+      return "${self.__label()} needs a number, not '${value}'"
+    }
+    if not self.allowed.isEmpty() and not self.allowed.contains(value) {
+      return "${self.__label()} has to be one of ${", ".join(self.allowed)}, not '${value}'"
+    }
+    return null
+  }
+}
+
+/** The arguments a program was given, as its `Command` describes them. */
+export class Arguments {
+  /** The subcommands that were named, outermost first: `["remote", "add"]`, or none. */
+  var commands: list<str> = []
+  private var values: dict<str, list<str>> = {}
+  private var defaults: dict<str, str> = {}
+  private var known: dict<str, bool> = {}
+
+  /** Whether the flag, option or argument was given (a default does not count). */
+  func has(name: str) -> bool {
+    self.check(name)
+    return self.values.has(name)
+  }
+
+  /** How often a flag or option was given: 3 for `-vvv`. */
+  func count(name: str) -> int {
+    return self.all(name).len()
+  }
+
+  /** The value given last, else the default, else null. */
+  func get(name: str) -> str? {
+    self.check(name)
+    let given = self.values.get(name)
+    if given != null {
+      return given[given.len() - 1]
+    }
+    return self.defaults.get(name)
+  }
+
+  /** As `get`, for a parameter that is required or has a default; stops the program without a value. */
+  func operator [](name: str) -> str {
+    let value = self.get(name)
+    if value == null {
+      misuse("'${name}' was not given: read it with get(), or give it a default")
+      return ""
+    }
+    return value
+  }
+
+  /** The value as a whole number, for a parameter declared with `integer()`. */
+  func getInt(name: str) -> int {
+    let value = self[name].parseInt()
+    if value == null {
+      misuse("'${name}' is not a whole number: declare it with integer()")
+      return 0
+    }
+    return value
+  }
+
+  /** The value as a number, for a parameter declared with `number()` or `integer()`. */
+  func getFloat(name: str) -> float {
+    let value = self[name].parseFloat()
+    if value == null {
+      misuse("'${name}' is not a number: declare it with number()")
+      return 0.0
+    }
+    return value
+  }
+
+  /** Every value given, in order: for `rest`, and for an option given several times. */
+  func all(name: str) -> list<str> {
+    self.check(name)
+    return self.values.getOr(name, [])
+  }
+
+  // Reading a name the command does not have is a typing mistake, not a missing argument.
+  private func check(name: str) {
+    if not self.known.has(name) {
+      misuse("the command has no parameter '${name}'")
+    }
+  }
+
+  func __declare(parameter: Parameter) {
+    let name = parameter.__name()
+    self.known[name] = true
+    let fallback = parameter.__default()
+    if fallback != null {
+      self.defaults[name] = fallback
+    }
+  }
+
+  func __add(name: str, value: str) {
+    var given = self.values.get(name)
+    if given != null {
+      given.push(value)
+    } else {
+      self.values[name] = [value]
+    }
+  }
+
+  func __given(name: str) -> bool {
+    return self.values.has(name)
+  }
+}
+
+/** A program, or one of its subcommands: what it takes and what it is for. */
+export class Command {
+  private let name: str
+  private let about: str
+  private var versionText = ""
+  private var parameters: list<Parameter> = []
+  private var commands: list<Command> = []
+
+  /** `name` is how the program is called, `about` a sentence for its help. */
+  func new(name: str, about: str = "") {
+    self.name = name
+    self.about = about
+  }
+
+  /** Answers `--version` with the program's name and `text`. */
+  func version(text: str) -> Command {
+    self.versionText = text
+    return self
+  }
+
+  /** Adds `--name`, and `-short` unless that is empty: given or not. */
+  func flag(name: str, short: str = "", help: str = "") -> Parameter {
+    return self.add(Kind.Flag, name, short, help)
+  }
+
+  /** Adds an option with a value: `--name value`, `--name=value` or `-s value`. */
+  func option(name: str, short: str = "", help: str = "") -> Parameter {
+    return self.add(Kind.Option, name, short, help)
+  }
+
+  /** Adds an argument given by its position; it is required unless made `optional()`. */
+  func argument(name: str, help: str = "") -> Parameter {
+    return self.add(Kind.Argument, name, "", help)
+  }
+
+  /** Collects every argument after the ones added with `argument`, for `all(name)`. */
+  func rest(name: str, help: str = "") -> Parameter {
+    return self.add(Kind.Rest, name, "", help)
+  }
+
+  /** Adds a subcommand, which takes the parameters added to it and this command's flags and options. */
+  func command(name: str, about: str = "") -> Command {
+    let sub = Command(name, about)
+    self.commands.push(sub)
+    return sub
+  }
+
+  /**
+   * Parses the program's own arguments. `--help` and `--version` print their text and end the
+   * program; a mistake is reported on stderr and ends it with exit code 2.
+   */
+  func parse() -> Arguments {
+    let arguments = args()
+    let help = self.asksForText(arguments)
+    if help != null {
+      print(help)
+      exit(0)
+    }
+    return try self.parseList(arguments) catch problem: ArgumentError {
+      eprint("${self.name}: ${problem.reason}")
+      eprint("Try '${problem.command} --help'.")
+      exit(2)
+      Arguments()
+    }
+  }
+
+  /** Parses `arguments`; a mistake in them is an error, and `--help` is one like any other option. */
+  func parseList(arguments: list<str>) throws ArgumentError -> Arguments {
+    let result = Arguments()
+    try self.parseInto(result, arguments, self.name, [])
+    return result
+  }
+
+  /** The text `--help` prints. */
+  func help() -> str {
+    return self.helpFor(self.name, [])
+  }
+
+  private func add(kind: Kind, name: str, short: str, help: str) -> Parameter {
+    if short.len() > 1 {
+      misuse("the short name of '${name}' has to be one character, not '${short}'")
+    }
+    let parameter = Parameter(kind, name, short, help)
+    self.parameters.push(parameter)
+    return parameter
+  }
+
+  // The text `--help` or `--version` asks for, or null when neither was given. They work however
+  // wrong the rest of the arguments is.
+  private func asksForText(arguments: list<str>) -> str? {
+    var command = self
+    var path = self.name
+    var inherited: list<Parameter> = []
+    var skip = false
+    for argument in arguments {
+      if skip {
+        skip = false
+        continue
+      }
+      if argument == "--" {
+        return null
+      }
+      let named = command.named(inherited)
+      if argument == "--help" or argument == "-h" and findShort(named, "h") == null {
+        return command.helpFor(path, inherited)
+      }
+      if argument == "--version" and not self.versionText.isEmpty() {
+        return "${self.name} ${self.versionText}"
+      }
+      if argument.startsWith("-") and argument.len() > 1 {
+        skip = takesNextArgument(named, argument)
+        continue
+      }
+      let sub = command.commandNamed(argument)
+      if sub != null {
+        inherited = named
+        command = sub
+        path = "${path} ${argument}"
+      }
+    }
+    return null
+  }
+
+  private func commandNamed(name: str) -> Command? {
+    for command in self.commands {
+      if command.name == name {
+        return command
+      }
+    }
+    return null
+  }
+
+  // This command's flags and options, and those of the commands above it.
+  private func named(inherited: list<Parameter>) -> list<Parameter> {
+    var result = self.parameters.filter(func(p: Parameter) => p.__isNamed())
+    for parameter in inherited {
+      result.push(parameter)
+    }
+    return result
+  }
+
+  private func positional() -> list<Parameter> {
+    return self.parameters.filter(func(p: Parameter) => not p.__isNamed())
+  }
+
+  private func parseInto(
+    result: Arguments,
+    arguments: list<str>,
+    path: str,
+    inherited: list<Parameter>,
+  ) throws ArgumentError {
+    for parameter in self.parameters {
+      result.__declare(parameter)
+    }
+    let named = self.named(inherited)
+    let positional = self.positional()
+    var nextPositional = 0
+    var onlyPositional = false
+    var at = 0
+    while at < arguments.len() {
+      let argument = arguments[at]
+      at += 1
+      if not onlyPositional and argument == "--" {
+        onlyPositional = true
+        continue
+      }
+      if not onlyPositional and argument.startsWith("--") {
+        let equals = argument.indexOf("=")
+        let name = argument.slice(2, equals ?? argument.len())
+        let parameter = findLong(named, name)
+        if parameter == null {
+          throw ArgumentError(
+            unknown("option", "--${name}", named.map(func(p: Parameter) => "--${p.__name()}")),
+            path,
+          )
+        }
+        if parameter.__is(Kind.Flag) {
+          if equals != null {
+            throw ArgumentError("--${name} takes no value", path)
+          }
+          result.__add(name, "")
+          continue
+        }
+        if equals != null {
+          try store(result, parameter, argument.slice(equals + 1), path)
+          continue
+        }
+        if at == arguments.len() {
+          throw ArgumentError("--${name} needs a value", path)
+        }
+        try store(result, parameter, arguments[at], path)
+        at += 1
+        continue
+      }
+      // `-v`, `-abc` (several flags), `-n5` and `-n 5`. A negative number is a value, unless an
+      // option is called that.
+      let isShort = argument.len() > 1
+        and argument.startsWith("-")
+        and (argument.parseFloat() == null or findShort(named, argument[1]) != null)
+      if not onlyPositional and isShort {
+        var letter = 1
+        while letter < argument.len() {
+          let parameter = findShort(named, argument[letter])
+          if parameter == null {
+            throw ArgumentError("there is no option -${argument[letter]}", path)
+          }
+          letter += 1
+          if parameter.__is(Kind.Flag) {
+            result.__add(parameter.__name(), "")
+            continue
+          }
+          if letter < argument.len() {
+            try store(result, parameter, argument.slice(letter), path)
+          } else if at < arguments.len() {
+            try store(result, parameter, arguments[at], path)
+            at += 1
+          } else {
+            throw ArgumentError("-${argument[letter - 1]} needs a value", path)
+          }
+          break
+        }
+        continue
+      }
+      if nextPositional < positional.len() {
+        let parameter = positional[nextPositional]
+        if not parameter.__is(Kind.Rest) {
+          nextPositional += 1
+        }
+        try store(result, parameter, argument, path)
+        continue
+      }
+      if not self.commands.isEmpty() {
+        let sub = self.commandNamed(argument)
+        if sub == null {
+          throw ArgumentError(
+            unknown("command", argument, self.commands.map(func(c: Command) => c.name)),
+            path,
+          )
+        }
+        result.commands.push(argument)
+        try sub.parseInto(result, arguments.slice(at), "${path} ${argument}", named)
+        // Only now: this command's options may come after the subcommand's name.
+        try self.checkRequired(result, path)
+        return
+      }
+      throw ArgumentError("'${argument}' is one argument too many", path)
+    }
+    try self.checkRequired(result, path)
+    if not self.commands.isEmpty() {
+      let names = ", ".join(self.commands.map(func(c: Command) => c.name))
+      throw ArgumentError("a command is missing: ${names}", path)
+    }
+  }
+
+  private func checkRequired(result: Arguments, path: str) throws ArgumentError {
+    for parameter in self.parameters {
+      if parameter.__required() and not result.__given(parameter.__name()) {
+        throw ArgumentError("${parameter.__label()} is missing", path)
+      }
+    }
+  }
+
+  private func helpFor(path: str, inherited: list<Parameter>) -> str {
+    let named = self.named(inherited)
+    let positional = self.positional()
+    var text = ""
+    if not self.about.isEmpty() {
+      text = "${self.about}\n\n"
+    }
+    text += "Usage: ${path} [options]"
+    for parameter in positional {
+      text += " ${parameter.__usage()}"
+    }
+    if not self.commands.isEmpty() {
+      text += " <command>"
+    }
+    text += "\n"
+
+    let arguments = positional.map(func(p: Parameter) => (p.__spelling(), p.__describe()))
+    var options = named.map(func(p: Parameter) => (p.__spelling(), p.__describe()))
+    var help = "-h, --help"
+    if findShort(named, "h") != null {
+      help = "    --help"
+    }
+    options.push((help, "Show this help"))
+    if not self.versionText.isEmpty() {
+      options.push(("    --version", "Show the version"))
+    }
+    let commands = self.commands.map(func(c: Command) => (c.name, c.about))
+    text += section("Arguments", arguments)
+      + section("Options", options)
+      + section("Commands", commands)
+    if not commands.isEmpty() {
+      text += "\n'${path} <command> --help' says more about a command.\n"
+    }
+    return text.trimEnd()
+  }
+}
+
+func findLong(parameters: list<Parameter>, name: str) -> Parameter? {
+  for parameter in parameters {
+    if parameter.__name() == name {
+      return parameter
+    }
+  }
+  return null
+}
+
+func findShort(parameters: list<Parameter>, short: str) -> Parameter? {
+  for parameter in parameters {
+    if parameter.__short() == short {
+      return parameter
+    }
+  }
+  return null
+}
+
+// Whether the value of the option `argument` is the argument after it.
+func takesNextArgument(named: list<Parameter>, argument: str) -> bool {
+  if argument.startsWith("--") {
+    let parameter = findLong(named, argument.slice(2))
+    return parameter != null and parameter.__is(Kind.Option)
+  }
+  for i in range(1, argument.len()) {
+    let parameter = findShort(named, argument[i])
+    if parameter == null {
+      return false
+    }
+    if parameter.__is(Kind.Option) {
+      return i == argument.len() - 1
+    }
+  }
+  return false
+}
+
+func store(result: Arguments, parameter: Parameter, value: str, path: str) throws ArgumentError {
+  let problem = parameter.__problem(value)
+  if problem != null {
+    throw ArgumentError(problem, path)
+  }
+  result.__add(parameter.__name(), value)
+}
+
+// A titled list in two aligned columns; nothing when it is empty.
+func section(title: str, rows: list<(str, str)>) -> str {
+  if rows.isEmpty() {
+    return ""
+  }
+  var width = 0
+  for row in rows {
+    let left, _ = row
+    if left.len() > width {
+      width = left.len()
+    }
+  }
+  var text = "\n${title}:\n"
+  for row in rows {
+    let left, right = row
+    text += "  ${left.padEnd(width, " ")}  ${right}".trimEnd() + "\n"
+  }
+  return text
+}
+
+// "there is no option --tiems; did you mean --times?"
+func unknown(what: str, written: str, names: list<str>) -> str {
+  var closest: str? = null
+  var least = 3
+  for name in names {
+    let distance = editDistance(written, name)
+    if distance < least and distance < name.len() {
+      least = distance
+      closest = name
+    }
+  }
+  let message = "there is no ${what} ${written}"
+  if closest == null {
+    return message
+  }
+  return "${message}; did you mean ${closest}?"
+}
+
+// How many characters have to be added, removed or changed to turn `a` into `b`.
+func editDistance(a: str, b: str) -> int {
+  var previous: list<int> = []
+  for j in range(b.len() + 1) {
+    previous.push(j)
+  }
+  for i in range(a.len()) {
+    var current: list<int> = [i + 1]
+    for j in range(b.len()) {
+      var least = previous[j]
+      if a[i] != b[j] {
+        least += 1
+      }
+      if previous[j + 1] + 1 < least {
+        least = previous[j + 1] + 1
+      }
+      if current[j] + 1 < least {
+        least = current[j] + 1
+      }
+      current.push(least)
+    }
+    previous = current
+  }
+  return previous[b.len()]
+}

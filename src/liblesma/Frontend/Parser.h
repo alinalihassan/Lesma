@@ -125,6 +125,8 @@ public:
   static constexpr std::string_view DECORATORS_NOT_RUN_NAME = "__decoratorsNotRun";
   /** The prelude function `@derive(Display)` writes a field with (strings quoted). */
   static constexpr std::string_view DISPLAY_ELEMENT_NAME = "__display_element";
+  /** The method `@derive(Eq)` writes beside `==`: the hash of the fields it compares. */
+  static constexpr std::string_view DERIVED_HASH_NAME = "__derivedHash";
 
 private:
   auto peek() const noexcept -> const Token* { return &tokenData[index]; }

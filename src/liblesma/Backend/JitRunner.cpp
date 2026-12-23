@@ -157,6 +157,9 @@ auto createJit(const llvm::DataLayout& dataLayout, const llvm::Triple& triple)
   runtimeSymbols[session.intern(jit->mangle("__lesma_rt_only_error_slot"))] = {
       llvm::orc::ExecutorAddr::fromPtr(&__lesma_rt_only_error_slot[0]),
       llvm::JITSymbolFlags::Exported};
+  runtimeSymbols[session.intern(jit->mangle("__lesma_rt_byte_strings"))] = {
+      llvm::orc::ExecutorAddr::fromPtr(&__lesma_rt_byte_strings[0]),
+      llvm::JITSymbolFlags::Exported};
 #endif
   if (llvm::Error err = mainJd.define(llvm::orc::absoluteSymbols(std::move(runtimeSymbols)))) {
     throw CodegenError({}, "Couldn't define the JIT's runtime symbols:\n" +

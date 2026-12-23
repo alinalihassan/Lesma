@@ -321,8 +321,9 @@ TEST(CodegenIRTests, BorrowedArcReturnEmitsRetain) {
   return box
 }
 
-let kept = Box(1)
+var kept = Box(1)
 let out = echo(kept)
+kept = Box(2)
 exit(kept.value + out.value)
 )");
 

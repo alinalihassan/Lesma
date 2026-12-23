@@ -1,0 +1,78 @@
+---
+title: CSV
+description: Read and write CSV text and files, by position or by column name.
+---
+
+The `csv` module reads and writes comma-separated values: rows of text fields, as spreadsheets and databases export them. This page covers reading rows, reading by column name, and writing.
+
+## Reading rows
+
+`csv.parse(text)` gives the rows, each a `list<str>`. A field in double quotes may hold commas, line breaks and quotes (written twice). The module throws a `CsvError` when the text is not CSV, so call it with `try`:
+
+```les
+import csv
+
+let rows = try csv.parse("name,motto\nAda,\"first, always\"\nAlan,\"\"\"Imitate\"\"\"\n")
+for row in rows {
+  print("${row[0]}: ${row[1]}")
+}
+```
+
+Every field is a `str`: use `parseInt()` and `parseFloat()` for numbers. Empty lines are skipped. Another separator is the second argument: `csv.parse(text, ";")`, or `"\t"` for tab-separated text.
+
+## Reading by column name
+
+When the first row names the columns, `csv.parseTable(text)` gives a `Table`. Loop over it for its rows, and read a field by the name of its column:
+
+```les
+import csv
+
+let people = try csv.parseTable("name,age\nAda,36\nAlan,41\n")
+var total = 0
+for person in people {
+  print("${person["name"]} is ${person["age"]}")
+  total += person["age"].parseInt() ?? 0
+}
+print("${people.len()} people, ${total} years")
+print(people.columns)
+```
+
+`row["name"]` stops the program when the table has no such column; `row.get("name")` is `null` then. A row that has more or fewer fields than there are columns is an error.
+
+## Writing
+
+`csv.encode(rows)` gives the text of a list of rows, or of a `Table`. Fields are quoted when they need to be:
+
+```les
+import csv
+from csv import Table
+
+print(csv.encode([["a", "b, c"], ["1", "2"]]))
+
+let scores = Table(["name", "score"])
+try scores.add(["Ada", "10"])
+try scores.add(["Alan", "8"])
+print(csv.encode(scores))
+```
+
+## Files
+
+`csv.readFile(path)` and `csv.readTable(path)` read a file, and `csv.writeFile(path, rows)` writes one:
+
+```les
+import csv
+from csv import CsvError
+
+let path = "/tmp/lesma-guide-scores.csv"
+try csv.writeFile(path, [["name", "score"], ["Ada", "10"]])
+print((try csv.readTable(path))[0]["score"])
+file(path).delete()
+
+let rows = try csv.readFile("/no/such/file.csv") catch e: CsvError {
+  print(e.message())
+  []
+}
+print(rows.len())
+```
+
+A `CsvError` has the `reason` and, for a mistake in the text, the `line` where the row starts.

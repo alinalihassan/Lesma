@@ -1,6 +1,6 @@
 // Container types beyond the prelude's list and dict: Set, Deque, Counter, PriorityQueue and
-// DefaultDict. Element and key types need `==` (and a hash for O(1) lookups:
-// int, float, bool and str have one; other keys are scanned linearly, as in dict).
+// DefaultDict. Element and key types need `==`; lookups are O(1) for the types a dict hashes
+// (everything but lists and classes with a hand-written `==`, see `__hashable`).
 
 /**
  * An unordered collection of distinct values, backed by a hash table. `for x in set` visits

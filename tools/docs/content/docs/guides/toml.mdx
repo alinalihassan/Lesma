@@ -1,0 +1,83 @@
+---
+title: TOML
+description: Read TOML configuration files into JSON values or your own classes, and write them.
+---
+
+The `toml` module reads and writes [TOML](https://toml.io), the format of many configuration files. A document becomes a [`Json`](/docs/guides/json) value, or an object of a class of yours.
+
+## Reading values
+
+`toml.parse(text)` gives a `Json` value, which you read with `[key]`, `asStr()`, `asInt()` and the rest. It throws a `TomlError` when the text is not TOML:
+
+```les
+import toml
+
+let config = try toml.parse("title = \"demo\"\n\n[server]\nport = 8080\nhosts = [\"a\", \"b\"]\n")
+print(config["title"].asStr() ?? "untitled")
+print(config["server"]["port"].asInt() ?? 80)
+for host in config["server"]["hosts"].asList() {
+  print(host.asStr() ?? "")
+}
+```
+
+TOML's dates and times become strings, as they are written: `1979-05-27T07:32:00Z`.
+
+## Reading into a class
+
+`toml.decode<T>(text)` builds an object of a class with [`@derive(Json)`](/docs/guides/json). A field with a default, or an optional one, may be missing from the document:
+
+```les
+import toml
+
+@derive(Json)
+class Server {
+  let host: str
+  let port: int = 80
+}
+
+@derive(Json)
+class Config {
+  let name: str
+  let debug: bool = false
+  let servers: list<Server> = []
+}
+
+let config = try toml.decode<Config>("name = \"app\"\n\n[[servers]]\nhost = \"one\"\n\n[[servers]]\nhost = \"two\"\nport = 8080\n")
+for server in config.servers {
+  print("${server.host}:${server.port}")
+}
+```
+
+## Mistakes
+
+A `TomlError` has the `reason`, and the `line` and `column` of a mistake in the text:
+
+```les
+import toml
+from toml import TomlError
+
+try toml.parse("a = 1\nb = \n") catch e: TomlError {
+  print("line ${e.line}, column ${e.column}: ${e.reason}")
+}
+```
+
+## Writing and files
+
+`toml.encode(value)` gives the text of a `Json` object or of a `@derive(Json)` class. TOML has no `null`, so a member that is `null` is left out. `readFile`, `decodeFile<T>` and `writeFile` do the same with files:
+
+```les
+import toml
+
+@derive(Json)
+class Settings {
+  let theme: str
+  let width: int
+}
+
+let path = "/tmp/lesma-guide-settings.toml"
+try toml.writeFile(path, Settings("dark", 100))
+print(file(path).text())
+let settings = try toml.decodeFile<Settings>(path)
+print(settings.theme)
+file(path).delete()
+```

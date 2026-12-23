@@ -1525,6 +1525,16 @@ private:
                                                 builder.getInt32Ty(), {ptr, ptr, i64}),
                              {args[0], args[1], args[2]}),
           builder.getInt32(0), "str.appended");
+    case IntrinsicId::StrOfByte:
+      return layout.emitStrOfByte(args[0], resTy);
+    case IntrinsicId::StrIsUnique:
+      return emitStrIsUnique(args[0]);
+    case IntrinsicId::StrEqualsBytes:
+      return emitStrEqualsBytes(args[0], argType(0), args[1],
+                                llvm::cast<llvm::ConstantInt>(args[2])->getZExtValue());
+    case IntrinsicId::ByteIs:
+      return emitByteIs(
+          args[0], static_cast<ByteClass>(llvm::cast<llvm::ConstantInt>(args[1])->getZExtValue()));
     case IntrinsicId::RegexRtReplace:
       return builtStr(builder.CreateCall(
           layout.runtimeFunc("__lesma_rt_regex_replace", ptr,
@@ -2231,9 +2241,7 @@ private:
           } else if constexpr (std::is_same_v<T, ir::ConstCstr>) {
             return builder.CreateGlobalString(p.value);
           } else if constexpr (std::is_same_v<T, ir::ConstStr>) {
-            return builder.CreateCall(layout.getOrCreateStrLiteralFn(type),
-                                      {builder.CreateGlobalString(p.value),
-                                       builder.getInt64(p.value.size())});
+            return layout.getOrCreateStaticStr(p.value, type);
           } else if constexpr (std::is_same_v<T, ir::LocalRef>) {
             if (cur.isSsa[p.id]) {
               return cur.ssaValues[p.id];
@@ -2623,6 +2631,86 @@ private:
           }
         },
         expr.payload);
+  }
+
+  /// Whether the count of the string \p text is one: the place it was read from is all that
+  /// holds it.
+  auto emitStrIsUnique(llvm::Value* text) -> llvm::Value* {
+    auto* const header = layout.getArcHeaderType();
+    llvm::Value* const start = builder.CreateInBoundsGEP(
+        builder.getInt8Ty(), text,
+        builder.getInt64(-static_cast<std::int64_t>(layout.typeAllocSize(header))));
+    llvm::Value* const count =
+        builder.CreateLoad(builder.getInt64Ty(), builder.CreateStructGEP(header, start, 0U));
+    return builder.CreateICmpEQ(count, builder.getInt64(1), "str.unique");
+  }
+
+  /// `text == "literal"`: the lengths, then the bytes, which LLVM compares a word at a time.
+  auto emitStrEqualsBytes(llvm::Value* text, Type* strType, llvm::Value* bytes,
+                          std::uint64_t length) -> llvm::Value* {
+    Type* const cls = TypeUtils::classPointeeOrSelf(strType);
+    auto* const object = layout.getNominalStructType(cls);
+    unsigned const first = cls->isClassWithoutVtableSlot() ? 0U : 1U;
+    llvm::Value* const textLength =
+        builder.CreateLoad(builder.getInt64Ty(), builder.CreateStructGEP(object, text, first + 1U));
+    llvm::Value* const sameLength =
+        builder.CreateICmpEQ(textLength, builder.getInt64(length), "str.same.length");
+    if (length == 0U) {
+      return sameLength;
+    }
+    llvm::BasicBlock* const start = builder.GetInsertBlock();
+    llvm::Function* const parent = start->getParent();
+    auto* const compare = llvm::BasicBlock::Create(builder.getContext(), "str.compare", parent);
+    auto* const done = llvm::BasicBlock::Create(builder.getContext(), "str.compared", parent);
+    builder.CreateCondBr(sameLength, compare, done);
+    builder.SetInsertPoint(compare);
+    llvm::Value* const storage =
+        builder.CreateLoad(builder.getPtrTy(), builder.CreateStructGEP(object, text, first));
+    llvm::Value* sameBytes = nullptr;
+    if (length == 1U) {
+      sameBytes = builder.CreateICmpEQ(builder.CreateLoad(builder.getInt8Ty(), storage),
+                                       builder.CreateLoad(builder.getInt8Ty(), bytes));
+    } else {
+      sameBytes = builder.CreateICmpEQ(
+          builder.CreateCall(
+              layout.runtimeFunc("memcmp", builder.getInt32Ty(),
+                                 {builder.getPtrTy(), builder.getPtrTy(), builder.getInt64Ty()}),
+              {storage, bytes, builder.getInt64(length)}),
+          builder.getInt32(0));
+    }
+    builder.CreateBr(done);
+    builder.SetInsertPoint(done);
+    auto* const equal = builder.CreatePHI(builder.getInt1Ty(), 2U, "str.equal");
+    equal->addIncoming(builder.getFalse(), start);
+    equal->addIncoming(sameBytes, compare);
+    return equal;
+  }
+
+  /// Whether \p byte is of the class \p which, as `str.isDigit` and the like ask of each byte.
+  auto emitByteIs(llvm::Value* byte, ByteClass which) -> llvm::Value* {
+    auto within = [&](llvm::Value* value, char low, char high) {
+      auto* const type = value->getType();
+      return builder.CreateICmpULE(
+          builder.CreateSub(value, llvm::ConstantInt::get(type, static_cast<unsigned char>(low))),
+          llvm::ConstantInt::get(type, static_cast<std::uint64_t>(high - low)));
+    };
+    auto isLetter = [&] {
+      return within(builder.CreateOr(byte, llvm::ConstantInt::get(byte->getType(), 0x20U)), 'a',
+                    'z');
+    };
+    switch (which) {
+    case ByteClass::Digit:
+      return within(byte, '0', '9');
+    case ByteClass::Alpha:
+      return isLetter();
+    case ByteClass::Alnum:
+      return builder.CreateOr(isLetter(), within(byte, '0', '9'));
+    case ByteClass::Space:
+      return builder.CreateOr(
+          within(byte, '\t', '\r'),
+          builder.CreateICmpEQ(byte, llvm::ConstantInt::get(byte->getType(), ' ')));
+    }
+    llvm_unreachable("unknown byte class");
   }
 
   /// The text of a number, a bool or a C string as a new \p strType, as interpolation writes it.

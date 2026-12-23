@@ -34,4 +34,12 @@ public:
   auto run(llvm::Function& fn, llvm::FunctionAnalysisManager& fam) -> llvm::PreservedAnalyses;
 };
 
+/// Turns a `switch` inside an innermost loop that only decides whether a few cheap instructions
+/// apply (`if c == "e" or c == "o" { n += 1 }`, whose test SimplifyCFG folds into one) into a
+/// comparison and selects: LoopVectorizePass gives up on a `switch`.
+class LesmaSwitchToSelectPass : public llvm::PassInfoMixin<LesmaSwitchToSelectPass> {
+public:
+  auto run(llvm::Function& fn, llvm::FunctionAnalysisManager& fam) -> llvm::PreservedAnalyses;
+};
+
 } // namespace lesma

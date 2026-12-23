@@ -174,6 +174,20 @@ struct Str {
   int64_t length;
 };
 
+// The string for each byte value: LesmaByteStr in the native runtime.
+struct ByteStr {
+  struct ArcHeader header;
+  struct Str str;
+  char bytes[8];
+};
+extern struct ByteStr __lesma_rt_byte_strings[256];
+#define BYTE_STR(b) {{1LL << 62, 0}, {0, __lesma_rt_byte_strings[b].bytes, 1}, {(char) (b), 0}}
+#define BYTE_STR4(b) BYTE_STR(b), BYTE_STR((b) + 1), BYTE_STR((b) + 2), BYTE_STR((b) + 3)
+#define BYTE_STR16(b) BYTE_STR4(b), BYTE_STR4((b) + 4), BYTE_STR4((b) + 8), BYTE_STR4((b) + 12)
+#define BYTE_STR64(b) BYTE_STR16(b), BYTE_STR16((b) + 16), BYTE_STR16((b) + 32), BYTE_STR16((b) + 48)
+struct ByteStr __lesma_rt_byte_strings[256] = {BYTE_STR64(0), BYTE_STR64(64), BYTE_STR64(128),
+                                               BYTE_STR64(192)};
+
 size_t malloc_usable_size(void* block);
 
 // `s += t` and `s.append(t)` where `s`'s place holds the only reference: appends `t` where `s`

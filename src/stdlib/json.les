@@ -350,8 +350,7 @@ func readText(path: str) throws JsonError -> str {
 }
 
 func writeText(path: str, text: str) throws JsonError {
-  file.write(path, text)
-  if file(path).text() is not str {
+  if not file.__tryWrite(path, text) {
     throw JsonError("cannot write '${path}'")
   }
 }

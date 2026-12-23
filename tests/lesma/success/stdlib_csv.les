@@ -1,0 +1,97 @@
+import csv
+from csv import CsvError, Table
+
+var failures = 0
+
+func check(name: str, ok: bool) {
+  if not ok {
+    print("FAILED: ${name}")
+    failures += 1
+  }
+}
+
+func rowsOf(text: str, separator: str = ",") -> str {
+  let parsed = try csv.parse(text, separator) catch e: CsvError {
+    return e.message()
+  }
+  return "${parsed}"
+}
+
+check("plain", rowsOf("a,b\n1,2\n") == "[[\"a\", \"b\"], [\"1\", \"2\"]]")
+check("no final newline", rowsOf("a,b\n1,2") == rowsOf("a,b\n1,2\n"))
+check("CRLF", rowsOf("a,b\r\n1,2\r\n") == rowsOf("a,b\n1,2\n"))
+check("empty fields", rowsOf(",\n\"\",x,\n") == "[[\"\", \"\"], [\"\", \"x\", \"\"]]")
+check("empty lines", rowsOf("\n\na\n\r\n\nb\n\n") == "[[\"a\"], [\"b\"]]")
+check("no rows", rowsOf("") == "[]" and rowsOf("\n") == "[]")
+check("quotes", rowsOf("\"a,b\",\"c\"\"d\",\"\"\"\"\n") == "[[\"a,b\", \"c\\\"d\", \"\\\"\"]]")
+let broken = try csv.parse("x,\"two\nlines\r\n\",y\nz\n")
+check("line breaks", broken.len() == 2 and broken[0][1] == "two\nlines\r\n" and broken[1][0] == "z")
+check("bare quote", rowsOf("5\" disk,x\n") == "[[\"5\\\" disk\", \"x\"]]")
+check(
+  "separator",
+  rowsOf("a\tb,c\n", "\t") == "[[\"a\", \"b,c\"]]" and rowsOf("1;2", ";") == "[[\"1\", \"2\"]]",
+)
+check("byte order mark", rowsOf("\xEF\xBB\xBFa,b") == "[[\"a\", \"b\"]]")
+check("spaces", rowsOf(" a , b ") == "[[\" a \", \" b \"]]")
+check("not closed", rowsOf("a\nb\n\"c\nd") == "line 3: a quoted field is not closed")
+check("after quote", rowsOf("a\n\"b\"c,d\n") == "line 2: text after the closing quote of field 1")
+
+// Tables.
+let text = "name,age,city\nAda,36,London\n\n\"Turing, Alan\",41,\"Wil\"\"mslow\"\n"
+let people = try csv.parseTable(text)
+check("columns", people.columns == ["name", "age", "city"] and people.len() == 2)
+check("by name", people[1]["name"] == "Turing, Alan" and people[1][2] == "Wil\"mslow")
+check("missing column", people[0].get("email") is null and people[0].get("age") == "36")
+check("column", people.column("age") == ["36", "41"] and people.column("x") is null)
+var total = 0
+for person in people {
+  total += person["age"].parseInt() ?? 0
+}
+check("iterated", total == 77)
+check("dict", people[0].toDict() == {"name": "Ada", "age": "36", "city": "London"})
+var fields = ""
+for field in people[0] {
+  fields += field
+}
+check("fields", fields == "Ada36London" and people[0].len() == 3)
+check(
+  "text again",
+  people.encode() == "name,age,city\nAda,36,London\n\"Turing, Alan\",41,\"Wil\"\"mslow\"\n",
+)
+let short = try csv.parseTable("a,b\n1,2\n\n3\n") catch e: CsvError {
+  check("short row", e.message() == "line 4: the header has 2 fields, this row 1" and e.line == 4)
+  Table([])
+}
+check("no table", short.len() == 0)
+check("no header", (try? csv.parseTable("")) is null)
+let table = Table(["k", "k"])
+try table.add(["first", "second"])
+check("same name", table[0]["k"] == "first" and (try? table.add(["one"])) == false)
+
+// Writing, and reading back what was written.
+let rows = [["plain", "a,b", "say \"hi\""], ["", "two\nlines", "\r"], [""], ["x"]]
+let written = csv.encode(rows)
+check("written", written == "plain,\"a,b\",\"say \"\"hi\"\"\"\n,\"two\nlines\",\"\r\"\n\"\"\nx\n")
+check("round trip", try csv.parse(written) == rows)
+check("semicolons", csv.encode([["a;b", "c,d"]], ";") == "\"a;b\";c,d\n")
+var long: list<list<str>> = []
+for i in range(2000) {
+  long.push(["${i}", "field ${i}", "\"${i * 7}\""])
+}
+check("long", try csv.parse(csv.encode(long)) == long)
+
+let path = "/tmp/lesma-csv-${random(1, 1 << 40)}.csv"
+try csv.writeFile(path, rows)
+check("file", try csv.readFile(path) == rows)
+try csv.writeFile(path, people)
+check("table file", (try csv.readTable(path))[0]["city"] == "London")
+file(path).delete()
+let missing = try csv.readFile(path) catch e: CsvError {
+  check("missing file", e.message() == "cannot read '${path}'" and e.line == 0)
+  rows
+}
+check("fallback", missing == rows)
+
+if failures > 0 {
+  exit(1)
+}

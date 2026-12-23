@@ -62,6 +62,11 @@ enum class IntrinsicId : std::uint8_t {
   StrRtToUpper,
   StrAppendInPlace,
   StrAppendBytes, // the same for a literal: (string, bytes, length); not on WebAssembly
+  StrOfByte,      // the one-byte string for a byte: a static object, never counted
+  // Written by lowering only (no name a program can call)
+  StrIsUnique,    // whether nothing else holds the string, so it can change where it is
+  StrEqualsBytes, // a string against a literal: (string, bytes, length)
+  ByteIs,         // whether a byte is of a class: (byte, ByteClass)
   FloatText,
   RegexRtReplace,
 
@@ -105,6 +110,9 @@ enum class IntrinsicParamKind : std::uint8_t {
   FuncBool,   // func() -> bool
 };
 
+/// What `IntrinsicId::ByteIs` asks, as the `str` methods do of every byte (ASCII).
+enum class ByteClass : std::uint8_t { Digit, Alpha, Alnum, Space };
+
 enum class IntrinsicReturnKind : std::uint8_t {
   Void,
   Bool,
@@ -131,7 +139,7 @@ namespace detail {
 using P = IntrinsicParamKind;
 using R = IntrinsicReturnKind;
 
-inline constexpr std::array<IntrinsicSpec, 61> INTRINSIC_SPECS = {{
+inline constexpr std::array<IntrinsicSpec, 62> INTRINSIC_SPECS = {{
     // Raw pointer / cstr
     {"__cstr_byte_at", IntrinsicId::CstrByteAt, 2, {P::Cstr, P::Int}, R::UInt8},
     {"__cstr_byte_set", IntrinsicId::CstrByteSet, 3, {P::Cstr, P::Int, P::Int8}, R::Void},
@@ -218,6 +226,8 @@ inline constexpr std::array<IntrinsicSpec, 61> INTRINSIC_SPECS = {{
     {"__str_rt_toupper", IntrinsicId::StrRtToUpper, 2, {P::Any, P::Any}, R::Str},
     // `s += t` where `s`'s place holds the only reference: appended where it is (true).
     {"__str_append_in_place", IntrinsicId::StrAppendInPlace, 2, {P::Any, P::Any}, R::Bool},
+    // Its argument is a byte (0-255).
+    {"__str_of_byte", IntrinsicId::StrOfByte, 1, {P::Int}, R::Str},
     {"__float_text", IntrinsicId::FloatText, 2, {P::Any, P::Any}, R::Int64},
     {"__regex_rt_replace",
      IntrinsicId::RegexRtReplace,
@@ -226,7 +236,7 @@ inline constexpr std::array<IntrinsicSpec, 61> INTRINSIC_SPECS = {{
      R::Str},
 
     // Type-directed hashing & diagnostics
-    {"__hash", IntrinsicId::Hash, 1, {P::Any}, R::Int64},
+    {"__hash", IntrinsicId::Hash, 1, {P::Any}, R::Int64, true}, // `@derive(Eq)` writes calls of it
     {"__hashable", IntrinsicId::Hashable, 1, {P::Any}, R::Bool},
     {"__is_plain", IntrinsicId::IsPlain, 1, {P::Any}, R::Bool},
     {"__caller_location", IntrinsicId::CallerLocation, 0, {}, R::Str},

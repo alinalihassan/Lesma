@@ -24,6 +24,7 @@
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/PackageGraph.h"
+#include "liblesma/Frontend/Parser.h"
 #include "liblesma/IR/ArcLower.h"
 #include "liblesma/Symbol/SymbolTable.h"
 #include "liblesma/Symbol/TypeInterner.h"
@@ -494,6 +495,8 @@ private:
     Type* owner = nullptr;
     LocalId self = INVALID_ID;
     std::unordered_map<const Value*, LocalId> locals;
+    /// Locals known to hold a one-byte string, with the local that holds its byte.
+    std::unordered_map<LocalId, LocalId> bytes;
     /// A module's top-level code: the variables it declares live in module storage.
     bool isTopLevel = false;
     /// The top-level code of the main module: its variables that no function uses are locals.
@@ -667,6 +670,9 @@ private:
       auto const callee = program.functionByName.find(call->callee);
       return callee != program.functionByName.end() &&
              program.functions[callee->second].returnsNonNull;
+    }
+    if (const auto* intrinsic = std::get_if<CallIntrinsic>(&payload)) {
+      return intrinsic->id == IntrinsicId::StrOfByte;
     }
     return std::holds_alternative<ConstStr>(payload) || std::holds_alternative<AllocClass>(payload);
   }
@@ -1652,7 +1658,10 @@ private:
     }
     Place const target = declareVariable(node->getResolvedSymbol(), node->getSpan());
     if (value != INVALID_ID) {
-      ExprId const converted = convert(value, target.type, node->getSpan());
+      ExprId converted = convert(value, target.type, node->getSpan());
+      if (target.kind == PlaceKind::Local) {
+        converted = rememberByte(target.local, converted, node->getSpan());
+      }
       if (target.kind == PlaceKind::Local && isClassReference(target.type)) {
         Local& local = fn().locals[target.local];
         local.isNonNull = !local.isMutable && isCertainlyObject(converted);
@@ -1846,6 +1855,11 @@ private:
       initLocal(local, part, span);
       return local;
     };
+    if (auto* subscript = llvm::dyn_cast<SubscriptOp>(target);
+        subscript != nullptr && isString(checkedType(subscript->getLeft()))) {
+      emitBlock(inNewBlock([&] { assignByte(node, subscript, makeValue); }), span);
+      return;
+    }
     if (auto* subscript = llvm::dyn_cast<SubscriptOp>(target)) {
       emitBlock(inNewBlock([&] {
                   ExprId base = lowerExpr(subscript->getLeft());
@@ -1925,6 +1939,292 @@ private:
                 emit(span, AssignStmt{.target = at(), .value = convert(value, place.type, span)});
               }),
               span);
+  }
+
+  static auto isString(Type* type) -> bool {
+    return isClassReference(type) && TypeUtils::classPointeeOrSelf(type)->isBuiltinStringClass();
+  }
+
+  /// `text[index] = value` for a string: a store into the place that holds it, as `+=` is. The
+  /// byte is written where it is when that place is all that holds the string; else the place
+  /// gets a string with the other byte, so nothing else that holds this one (another variable, a
+  /// literal) changes.
+  template <typename MakeValue>
+  auto assignByte(const Assignment* node, const SubscriptOp* target, MakeValue&& makeValue)
+      -> void {
+    llvm::SMRange const span = node->getSpan();
+    const Expression* const holder = target->getLeft();
+    Type* const strType = checkedType(holder);
+    auto held = [&](ExprId part, const char* purpose) -> LocalId {
+      LocalId const local = newLocal(typeOfExpr(part), span, purpose);
+      initLocal(local, part, span);
+      return local;
+    };
+    // The byte's index and value, once the string's own place is found.
+    LocalId index = INVALID_ID;
+    LocalId value = INVALID_ID;
+    auto evaluateOperands = [&](auto&& readText) {
+      index = held(convert(lowerExpr(target->getIndex()), intType(), span), "index");
+      ExprId assigned = INVALID_ID;
+      if (node->getOperator() == TokenType::EQUAL) {
+        assigned = makeValue();
+      } else {
+        ExprId const operand = makeValue();
+        assigned = combineForAssignment(
+            node, lowerSubscriptRead(target, readText(), readLocal(index, span)), operand);
+      }
+      value = held(convert(assigned, strType, span), "byte");
+    };
+    auto withByte = [&](ExprId text) {
+      return callNamedMethod(text, "__withByte", {readLocal(index, span), readLocal(value, span)},
+                             span);
+    };
+    if (auto* outer = llvm::dyn_cast<SubscriptOp>(holder)) {
+      // An element of a collection: read, changed, stored again.
+      LocalId const collection = held(lowerExpr(outer->getLeft()), "base");
+      LocalId const position = held(lowerExpr(outer->getIndex()), "position");
+      auto readText = [&] {
+        return lowerSubscriptRead(outer, readLocal(collection, span), readLocal(position, span));
+      };
+      evaluateOperands(readText);
+      emit(span,
+           ExprStmt{.value = callNamedMethod(
+                        readLocal(collection, span), std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
+                        {readLocal(position, span), withByte(readText())}, span)});
+      return;
+    }
+    auto* const dot = llvm::dyn_cast<DotOp>(holder);
+    bool const isPlace =
+        llvm::isa<Literal>(holder) ||
+        (dot != nullptr && llvm::isa<Literal>(dot->getRight()) && !readsUnion(dot->getLeft()));
+    if (!isPlace) {
+      // A string nothing holds (a call's result): only the index is checked.
+      LocalId const text = held(lowerExpr(holder), "text");
+      evaluateOperands([&] { return readLocal(text, span); });
+      emit(span, ExprStmt{.value = withByte(readLocal(text, span))});
+      return;
+    }
+    Place const place = lowerPlace(holder);
+    std::optional<LocalId> object;
+    if (place.base != INVALID_ID) {
+      object = held(place.base, "base");
+    }
+    auto at = [&] {
+      Place again = place;
+      if (object) {
+        again.base = readLocal(*object, span);
+      }
+      return again;
+    };
+    auto readText = [&] { return narrow(readPlace(at(), span), strType, span); };
+    evaluateOperands(readText);
+    BlockId const changed = inNewBlock([&] {
+      emit(span, ExprStmt{.value = callNamedMethod(
+                              readText(), std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
+                              {readLocal(index, span), readLocal(value, span)}, span)});
+    });
+    BlockId const copied = inNewBlock([&] {
+      emit(span,
+           AssignStmt{.target = at(), .value = convert(withByte(readText()), place.type, span)});
+    });
+    emit(span, IfStmt{.cond = makeExpr(
+                          boolType(), span,
+                          CallIntrinsic{.id = IntrinsicId::StrIsUnique, .args = {readText()}}),
+                      .thenBlock = changed,
+                      .elseBlock = copied});
+  }
+
+  /// Whether \p expr is a `var` that holds a string.
+  auto isStringVariable(const Expression* expr) -> bool {
+    const auto* name = llvm::dyn_cast<Literal>(expr);
+    Value* const symbol = name != nullptr ? name->getResolvedSymbol() : nullptr;
+    return symbol != nullptr && symbol->getCaptureOrigin()->getMutability() &&
+           symbol->getCaptureOrigin()->getDeclarationKind() == ValueDeclarationKind::VARIABLE &&
+           symbol->getType() != nullptr && isString(valueType(symbol->getType()));
+  }
+
+  /// `text.cstr()` for a variable: C may write through the pointer (`qsort` on a string's
+  /// bytes), so the variable first gets a string nothing else holds.
+  auto bytesOfVariable(const Expression* variable, const FuncCall* call, llvm::SMRange span)
+      -> ExprId {
+    Place const place = lowerPlace(variable);
+    BlockId const own = inNewBlock([&] {
+      BlockId const copied = inNewBlock([&] {
+        emit(span,
+             AssignStmt{.target = place,
+                        .value = callNamedMethod(readPlace(place, span), "__copied", {}, span)});
+      });
+      emit(span,
+           IfStmt{.cond = makeExpr(boolType(), span,
+                                   UnaryOp{.op = UnaryOpKind::Not,
+                                           .operand = makeExpr(
+                                               boolType(), span,
+                                               CallIntrinsic{.id = IntrinsicId::StrIsUnique,
+                                                             .args = {readPlace(place, span)}})}),
+                  .thenBlock = copied});
+    });
+    ExprId const bytes =
+        callMethod(call->getResolvedSymbol(), readPlace(place, span), {}, {}, span);
+    return makeExpr(typeOfExpr(bytes), span, BlockExpr{.block = own, .tail = bytes});
+  }
+
+  // ── Bytes ──────────────────────────────────────────────────────────────────
+  // `s[i]`, `chr(b)` and `for c in s` give one-byte strings. Code that looks at text a byte at a
+  // time asks one question of each (`c == "x"`, `c.isDigit()`, `c >= "a"`), which is answered
+  // from the byte: no string is read, and one nothing else uses is never named.
+
+  /// The byte of the string \p value (an `int`) when lowering knows it to be a one-byte string.
+  auto byteOf(ExprId value) -> std::optional<ExprId> {
+    const Expr& expr = fn().exprs[value];
+    llvm::SMRange const span = expr.span;
+    if (const auto* literal = std::get_if<ConstStr>(&expr.payload)) {
+      if (literal->value.size() != 1U) {
+        return std::nullopt;
+      }
+      return makeExpr(intType(), span, ConstInt{static_cast<unsigned char>(literal->value[0])});
+    }
+    if (const auto* intrinsic = std::get_if<CallIntrinsic>(&expr.payload);
+        intrinsic != nullptr && intrinsic->id == IntrinsicId::StrOfByte) {
+      return intrinsic->args[0];
+    }
+    if (const auto* local = std::get_if<LocalRef>(&expr.payload)) {
+      if (auto known = ctx().bytes.find(local->id); known != ctx().bytes.end()) {
+        return readLocal(known->second, span);
+      }
+    }
+    return std::nullopt;
+  }
+
+  /// \p value, about to be the only value the local \p id ever has: when it is a one-byte
+  /// string, its byte gets a local of its own, which reads of \p id then use.
+  auto rememberByte(LocalId id, ExprId value, llvm::SMRange span) -> ExprId {
+    const Local& local = fn().locals[id];
+    const auto* made = std::get_if<CallIntrinsic>(&fn().exprs[value].payload);
+    if (local.isMutable || local.isBoxed || made == nullptr || made->id != IntrinsicId::StrOfByte) {
+      return value;
+    }
+    Type* const type = typeOfExpr(value);
+    ExprId const byte = made->args[0];
+    LocalId const known = newLocal(intType(), span, "byte");
+    initLocal(known, byte, span);
+    ctx().bytes[id] = known;
+    return stringOfByte(readLocal(known, span), type, span);
+  }
+
+  auto stringOfByte(ExprId byte, Type* strType, llvm::SMRange span) -> ExprId {
+    return makeExpr(strType, span, CallIntrinsic{.id = IntrinsicId::StrOfByte, .args = {byte}});
+  }
+
+  /// `left op right` for two strings when it needs no call: both are one byte, or one side of an
+  /// `==` is a literal.
+  auto compareBytes(BinOpKind op, ExprId left, ExprId right, llvm::SMRange span)
+      -> std::optional<ExprId> {
+    if (!isString(typeOfExpr(left)) || !isString(typeOfExpr(right))) {
+      return std::nullopt;
+    }
+    auto leftByte = byteOf(left);
+    auto rightByte = leftByte ? byteOf(right) : std::nullopt;
+    if (leftByte && rightByte) {
+      return makeExpr(boolType(), span, BinOp{.op = op, .lhs = *leftByte, .rhs = *rightByte});
+    }
+    if (op != BinOpKind::Eq && op != BinOpKind::Ne) {
+      return std::nullopt;
+    }
+    const auto* literal = std::get_if<ConstStr>(&fn().exprs[right].payload);
+    ExprId text = left;
+    if (literal == nullptr) {
+      literal = std::get_if<ConstStr>(&fn().exprs[left].payload);
+      text = right;
+    }
+    if (literal == nullptr) {
+      return std::nullopt;
+    }
+    std::string const bytes = literal->value;
+    ExprId const equal = makeExpr(
+        boolType(), span,
+        CallIntrinsic{
+            .id = IntrinsicId::StrEqualsBytes,
+            .args = {text, makeExpr(types.primitive(BaseType::TY_STRING), span, ConstCstr{bytes}),
+                     makeExpr(intType(), span, ConstInt{bytes.size()})}});
+    return op == BinOpKind::Eq
+               ? equal
+               : makeExpr(boolType(), span, UnaryOp{.op = UnaryOpKind::Not, .operand = equal});
+  }
+
+  /// The call of the string method \p name on \p receiver, a one-byte string, when its byte
+  /// answers it.
+  auto byteMethod(ExprId receiver, const std::string& name, const FuncCall* call,
+                  llvm::SMRange span) -> std::optional<ExprId> {
+    if (!isString(typeOfExpr(receiver)) || !call->getArguments().empty()) {
+      return std::nullopt;
+    }
+    std::optional<ByteClass> const which = name == "isDigit"   ? std::optional(ByteClass::Digit)
+                                           : name == "isAlpha" ? std::optional(ByteClass::Alpha)
+                                           : name == "isAlnum" ? std::optional(ByteClass::Alnum)
+                                           : name == "isSpace" ? std::optional(ByteClass::Space)
+                                                               : std::nullopt;
+    auto const byte = which ? byteOf(receiver) : std::nullopt;
+    if (!byte) {
+      return std::nullopt;
+    }
+    return makeExpr(
+        boolType(), span,
+        CallIntrinsic{.id = IntrinsicId::ByteIs,
+                      .args = {*byte, makeExpr(intType(), span,
+                                               ConstInt{static_cast<std::uint64_t>(*which)})}});
+  }
+
+  /// Whether \p type is what `s.bytes()` returns.
+  static auto isBytesOfString(Type* type) -> bool {
+    Type* const cls = isClassReference(type) ? TypeUtils::classPointeeOrSelf(type) : nullptr;
+    return cls != nullptr && cls->toString() == "str_bytes" &&
+           Stdlib::isPrelude(cls->getDeclarationFilePath());
+  }
+
+  /// `for c in text`, or `for b in text.bytes()` (\p asBytes): counted over the bytes of the
+  /// string, held while the loop runs.
+  auto lowerStringLoop(const ForIn* node, LocalId text, Value* loopSymbol, bool asBytes) -> void {
+    llvm::SMRange const span = node->getSpan();
+    Type* const strType = fn().locals[text].type;
+    Type* const cls = TypeUtils::pointeeOrSelf(strType);
+    auto field = [&](const char* name) {
+      std::uint32_t const at = fieldIndex(cls, name, span);
+      return makeExpr(cls->getFields()[at]->type, span,
+                      FieldGet{.object = readLocal(text, span), .fieldIndex = at});
+    };
+    LocalId const length = newLocal(intType(), span, "length");
+    initLocal(length, field("length"), span);
+    LocalId const index = newLocal(intType(), span, "index");
+    initLocal(index, makeExpr(intType(), span, ConstInt{0}), span);
+    ExprId const more = makeExpr(
+        boolType(), span,
+        BinOp{.op = BinOpKind::Lt, .lhs = readLocal(index, span), .rhs = readLocal(length, span)});
+    BlockId const body = inNewBlock([&] {
+      ExprId const byte =
+          makeExpr(types.integer(8, false), span,
+                   CallIntrinsic{.id = IntrinsicId::CstrByteAt,
+                                 .args = {field("storage"), readLocal(index, span)}});
+      LocalId const item = newLocal(intType(), span, "item");
+      initLocal(item, convert(byte, intType(), span), span);
+      // The index moves on before the body, so `continue` cannot skip it.
+      emit(span,
+           AssignStmt{.target = localPlace(index, intType()),
+                      .value = makeExpr(intType(), span,
+                                        BinOp{.op = BinOpKind::Add,
+                                              .lhs = readLocal(index, span),
+                                              .rhs = makeExpr(intType(), span, ConstInt{1})})});
+      Place const target = declareVariable(loopSymbol, node->getIdentifier()->getSpan());
+      ExprId element = asBytes ? readLocal(item, span)
+                               : stringOfByte(readLocal(item, span), strType, span);
+      if (!asBytes && target.kind == PlaceKind::Local) {
+        element = rememberByte(target.local, element, span);
+      }
+      emit(span, AssignStmt{.target = target,
+                            .value = convert(element, target.type, span),
+                            .isInit = true});
+      lowerStatements(node->getBlock(), /*isLoopBody=*/true);
+    });
+    emit(span, WhileStmt{.cond = more, .body = body});
   }
 
   /// Whether \p node is `s += t` on a `str` place of type \p placeType.
@@ -2238,6 +2538,22 @@ private:
           lowerStatements(node->getBlock(), /*isLoopBody=*/true);
         });
         emit(span, WhileStmt{.cond = more, .body = body});
+        return;
+      }
+      if (isString(iterableType) && node->getDestructure() == nullptr) {
+        lowerStringLoop(node, source, loopSymbol, /*asBytes=*/false);
+        return;
+      }
+      if (isBytesOfString(iterableType) && node->getDestructure() == nullptr) {
+        Type* const cls = TypeUtils::classPointeeOrSelf(iterableType);
+        std::uint32_t const at = fieldIndex(cls, "source", span);
+        Type* const strType = cls->getFields()[at]->type;
+        LocalId const text = newLocal(strType, span, "text");
+        initLocal(text,
+                  makeExpr(strType, span,
+                           FieldGet{.object = readLocal(source, span), .fieldIndex = at}),
+                  span);
+        lowerStringLoop(node, text, loopSymbol, /*asBytes=*/true);
         return;
       }
       ExprId const iterator = callNamedMethod(readLocal(source, span), "iter", {}, span);
@@ -2784,6 +3100,9 @@ private:
         (type->is(BaseType::TY_PTR) && !isClassReference(type))) {
       return plain();
     }
+    if (auto const equal = compareBytes(BinOpKind::Eq, left, right, span)) {
+      return *equal;
+    }
     if (isClassReference(type)) {
       ResolvedMethodCallInfo const equal = checker().resolveMethodForLowering(
           type, std::string{*OperatorUtils::getBinaryOperatorName(TokenType::EQUAL_EQUAL)}, {type});
@@ -2883,6 +3202,163 @@ private:
     return makeExpr(boolType(), span, BlockExpr{.block = block, .tail = readLocal(out, span)});
   }
 
+  // ── Hashes ─────────────────────────────────────────────────────────────────
+  // `__hash(key)` agrees with `==` (`lowerEquals`) for every type `__hashable` says it can hash:
+  // equal values have equal hashes.
+
+  /// The `==` a class's values are compared with, or null for identity.
+  auto equalsMethodOf(Type* type) -> Value* {
+    return checker()
+        .resolveMethodForLowering(
+            type, std::string{*OperatorUtils::getBinaryOperatorName(TokenType::EQUAL_EQUAL)},
+            {type})
+        .method;
+  }
+
+  /// The method `@derive(Eq)` wrote to hash the fields its `==` compares, if that is the `==`
+  /// \p type's values are compared with.
+  auto derivedHashOf(Type* type, const Value* equals) -> Value* {
+    Value* const hash =
+        checker().resolveMethodForLowering(type, std::string{Parser::DERIVED_HASH_NAME}, {}).method;
+    if (hash == nullptr || hash->getFunctionDeclaration() == nullptr ||
+        equals->getFunctionDeclaration() == nullptr) {
+      return nullptr;
+    }
+    // Written together, for one class: a subclass with an `==` of its own is not hashed by it.
+    return hash->getFunctionDeclaration()->getSpan().Start ==
+                   equals->getFunctionDeclaration()->getSpan().Start
+               ? hash
+               : nullptr;
+  }
+
+  auto isHashable(Type* type) -> bool {
+    std::vector<Type*> within;
+    return isHashable(type, within);
+  }
+
+  /// \p within are the classes whose fields are being looked at: a class that holds itself (a
+  /// `Node?` field) is hashable when the rest of it is.
+  auto isHashable(Type* type, std::vector<Type*>& within) -> bool {
+    auto each = [&](Type* part) { return isVoid(part) || isHashable(valueType(part), within); };
+    if (isNumeric(type) || type->is(BaseType::TY_BOOL) || type->is(BaseType::TY_NULL) ||
+        isString(type)) {
+      return true;
+    }
+    if (type->is(BaseType::TY_TUPLE)) {
+      return std::ranges::all_of(type->getFields(), [&](const Field* f) { return each(f->type); });
+    }
+    if (type->is(BaseType::TY_ENUM)) {
+      return std::ranges::all_of(type->getEnumVariants(), [&](const EnumVariant* variant) {
+        return std::ranges::all_of(variant->payloadTypes, each);
+      });
+    }
+    if (type->is(BaseType::TY_UNION)) {
+      return std::ranges::all_of(type->getUnionMembers(), each);
+    }
+    if (!isClassReference(type)) {
+      return false;
+    }
+    Value* const equals = equalsMethodOf(type);
+    if (equals == nullptr) {
+      return true; // compared by identity
+    }
+    if (derivedHashOf(type, equals) == nullptr) {
+      return false; // an `==` of the program's own, which nothing hashes alike
+    }
+    Type* const cls = TypeUtils::pointeeOrSelf(type);
+    if (std::ranges::any_of(within, [&](Type* other) { return sameType(other, cls); })) {
+      return true;
+    }
+    within.push_back(cls);
+    bool const fields =
+        std::ranges::all_of(cls->getFields(), [&](const Field* f) { return each(f->type); });
+    within.pop_back();
+    return fields;
+  }
+
+  auto lowerHash(ExprId value, llvm::SMRange span) -> ExprId {
+    Type* const type = typeOfExpr(value);
+    if (isNumeric(type) || type->is(BaseType::TY_BOOL) || isString(type)) {
+      return makeExpr(intType(), span, CallIntrinsic{.id = IntrinsicId::Hash, .args = {value}});
+    }
+    if (type->is(BaseType::TY_NULL) || isVoid(type)) {
+      return makeExpr(intType(), span, ConstInt{0});
+    }
+    if (isClassReference(type)) {
+      Value* const equals = equalsMethodOf(type);
+      if (equals != nullptr) {
+        return callMethod(derivedHashOf(type, equals), value, {}, {}, span);
+      }
+      ExprId const address =
+          makeExpr(intType(), span, Cast{.kind = CastKind::PtrToInt, .value = value});
+      return makeExpr(intType(), span, CallIntrinsic{.id = IntrinsicId::Hash, .args = {address}});
+    }
+    // An aggregate: a number for what it is (a variant, a member), then each part's hash.
+    LocalId const out = newLocal(intType(), span, "hash");
+    BlockId const block = inNewBlock([&] {
+      LocalId const held = newLocal(type, span, "key");
+      fn().locals[held].isMutable = false;
+      initLocal(held, value, span);
+      auto constant = [&](std::uint64_t bits) { return makeExpr(intType(), span, ConstInt{bits}); };
+      auto binary = [&](BinOpKind op, ExprId left, ExprId right) {
+        return makeExpr(intType(), span, BinOp{.op = op, .lhs = left, .rhs = right});
+      };
+      auto set = [&](ExprId hash) {
+        emit(span, AssignStmt{.target = localPlace(out, intType()), .value = hash});
+      };
+      // hash = (hash ^ hash >> 32 ^ part) * golden ratio: the multiply carries every bit to the
+      // top, where the index reads; the shift brings them down again, so order matters.
+      auto mix = [&](ExprId part) {
+        ExprId const folded = binary(BinOpKind::BitXor, readLocal(out, span),
+                                     binary(BinOpKind::Shr, readLocal(out, span), constant(32)));
+        set(binary(BinOpKind::Mul, binary(BinOpKind::BitXor, folded, part),
+                   constant(0x9e3779b97f4a7c15ULL)));
+      };
+      if (type->is(BaseType::TY_TUPLE)) {
+        set(constant(0));
+        const auto& fields = type->getFields();
+        for (std::uint32_t i = 0; i < fields.size(); ++i) {
+          mix(lowerHash(
+              makeExpr(fields[i]->type, span, TupleGet{.tuple = readLocal(held, span), .index = i}),
+              span));
+        }
+        return;
+      }
+      bool const isEnum = type->is(BaseType::TY_ENUM);
+      auto tag = [&] {
+        return isEnum ? makeExpr(tagType(), span, EnumTag{readLocal(held, span)})
+                      : makeExpr(tagType(), span, UnionTag{readLocal(held, span)});
+      };
+      set(binary(BinOpKind::Mul, convert(tag(), intType(), span), constant(0x9e3779b97f4a7c15ULL)));
+      SwitchStmt byTag;
+      byTag.scrutinee = tag();
+      std::size_t const count =
+          isEnum ? type->getEnumVariants().size() : type->getUnionMembers().size();
+      for (std::uint32_t i = 0; i < count; ++i) {
+        BlockId const arm = inNewBlock([&] {
+          if (isEnum) {
+            const auto& payloads = type->getEnumVariants()[i]->payloadTypes;
+            for (std::uint32_t j = 0; j < payloads.size(); ++j) {
+              mix(lowerHash(makeExpr(payloads[j], span,
+                                     EnumPayload{.value = readLocal(held, span),
+                                                 .variantIndex = i,
+                                                 .fieldIndex = j}),
+                            span));
+            }
+          } else if (Type* member = type->getUnionMembers()[i];
+                     !member->is(BaseType::TY_NULL) && !isVoid(member)) {
+            mix(lowerHash(makeExpr(member, span,
+                                   UnionExtract{.value = readLocal(held, span), .variantIndex = i}),
+                          span));
+          }
+        });
+        byTag.cases.push_back(SwitchCase{.tagValue = i, .body = arm});
+      }
+      emit(span, std::move(byTag));
+    });
+    return makeExpr(intType(), span, BlockExpr{.block = block, .tail = readLocal(out, span)});
+  }
+
   auto lowerBinary(const BinaryOp* node) -> ExprId {
     llvm::SMRange const span = node->getSpan();
     TokenType const token = node->getOperator();
@@ -2912,6 +3388,11 @@ private:
     ExprId const left = lowerExpr(node->getLeft());
     ExprId const right = lowerExpr(node->getRight());
     if (Value* method = node->getOperatorMethod()) {
+      if (auto const op = builtinOperator(token); op && isComparison(*op)) {
+        if (auto const compared = compareBytes(*op, left, right, span)) {
+          return *compared;
+        }
+      }
       ExprId const call = callMethod(method, left, {right}, {}, span);
       return node->isOperatorNegated()
                  ? makeExpr(boolType(), span, UnaryOp{.op = UnaryOpKind::Not, .operand = call})
@@ -2981,6 +3462,11 @@ private:
                       CallIntrinsic{.id = IntrinsicId::BufferGet,
                                     .typeArgs = {baseType->getElementType()},
                                     .args = {base, convert(index, intType(), span)}});
+    }
+    if (isString(baseType)) {
+      return stringOfByte(
+          callNamedMethod(base, "__byteAt", {convert(index, intType(), span)}, span), baseType,
+          span);
     }
     if (Value* method = node->getOperatorMethod()) {
       return callMethod(method, base, {index}, {}, span);
@@ -3149,6 +3635,13 @@ private:
         args.push_back(lowerExpr(argument));
       }
       Type* result = whole->getCheckedType() != nullptr ? checkedType(whole) : voidType();
+      if (intrinsic->id == IntrinsicId::Hash && args.size() == 1U) {
+        return isHashable(typeOfExpr(args[0])) ? lowerHash(args[0], span)
+                                               : makeExpr(intType(), span, ConstInt{0});
+      }
+      if (intrinsic->id == IntrinsicId::Hashable && args.size() == 1U) {
+        return makeExpr(boolType(), span, ConstBool{isHashable(typeOfExpr(args[0]))});
+      }
       if (intrinsic->id == IntrinsicId::Describe && args.size() == 1U) {
         return lowerDescribe(args[0], result, span);
       }
@@ -3209,6 +3702,21 @@ private:
       return callExtern(origin, external, call, span);
     }
     Args args = lowerArguments(call, origin, 0U);
+    if (args.size() == 1U && Stdlib::isPrelude(origin->getDeclarationFilePath())) {
+      // `chr(b)` and, for a one-byte string, `ord(c)`: the byte itself.
+      if (origin->getName() == "chr" && typeOfExpr(args[0])->is(BaseType::TY_INT)) {
+        return stringOfByte(makeExpr(intType(), span,
+                                     BinOp{.op = BinOpKind::BitAnd,
+                                           .lhs = convert(args[0], intType(), span),
+                                           .rhs = makeExpr(intType(), span, ConstInt{0xFFU})}),
+                            checkedType(whole), span);
+      }
+      if (origin->getName() == "ord" && isString(typeOfExpr(args[0]))) {
+        if (auto const byte = byteOf(args[0])) {
+          return *byte;
+        }
+      }
+    }
     return buildCall(calleeFor(origin, nullptr, bindingsOf(call), span), std::move(args), span);
   }
 
@@ -3773,6 +4281,10 @@ private:
       return call != nullptr ? lowerCall(call, node) : lowerIdentifier(member);
     }
 
+    if (call != nullptr && call->getName() == "cstr" && call->getArguments().empty() &&
+        isStringVariable(node->getLeft())) {
+      return bytesOfVariable(node->getLeft(), call, span);
+    }
     ExprId const receiver = lowerExpr(node->getLeft());
     Type* const receiverType = typeOfExpr(receiver);
     Type* const receiverNominal = TypeUtils::pointeeOrSelf(receiverType);
@@ -3811,6 +4323,9 @@ private:
       if (method == nullptr) {
         fail(span, "the call of '{}' on {} resolved to no method", call->getName(),
              receiverType->toString());
+      }
+      if (auto const answered = byteMethod(receiver, call->getName(), call, span)) {
+        return *answered;
       }
       ExprId const called = callMethod(
           method, receiver, lowerArguments(call, method, method->isStaticMethod() ? 0U : 1U),
@@ -4753,7 +5268,8 @@ private:
       ExprId const scrutinee = lowerExpr(node->getScrutinee());
       Type* const scrutineeType = typeOfExpr(scrutinee);
       LocalId const subject = newLocal(scrutineeType, span, "subject");
-      initLocal(subject, scrutinee, span);
+      fn().locals[subject].isMutable = false;
+      initLocal(subject, rememberByte(subject, scrutinee, span), span);
 
       auto lowerArm = [&](const MatchArm& arm) -> BlockId {
         return inNewBlock([&] {

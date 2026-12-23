@@ -1,0 +1,201 @@
+// One-byte strings (`s[i]`, `chr`, `for c in s`) and literals are static objects, and `s[i] = c`
+// changes only the variable it is written to.
+var failures = 0
+
+func check(name: str, ok: bool) {
+  if not ok {
+    print("FAILED: ${name}")
+    failures += 1
+  }
+}
+
+class Holder {
+  var text: str
+
+  func new(text: str) {
+    self.text = text
+  }
+}
+
+func fresh() -> str {
+  var s = "abc"
+  s[1] = "X"
+  return s
+}
+
+func count(text: str, wanted: str) -> int {
+  var n = 0
+  for c in text {
+    if c == wanted {
+      n += 1
+    }
+  }
+  return n
+}
+
+func kind(c: str) -> str {
+  return match c {
+    "+" => "plus"
+    "-" => "minus"
+    "ab" => "word"
+    "" => "empty"
+    _ => "other"
+  }
+}
+
+// A literal is the same each time it is read, whatever was done with it before.
+check("literal in a loop", fresh() == "aXc" and fresh() == "aXc")
+
+// Copies are independent.
+let first = "hello"
+var second = first
+second[0] = "J"
+check("copy changes", second == "Jello")
+check("original stays", first == "hello")
+second[4] = "y"
+check("in place", second == "Jelly")
+var third = second
+third[0] = "B"
+check("shared again", second == "Jelly" and third == "Belly")
+
+// One-byte strings.
+var one = "word"[0]
+let sameOne = "word"[0]
+one[0] = "z"
+check("one byte changed", one == "z" and sameOne == "w" and "word"[0] == "w")
+one += "ip"
+check("one byte grown", one == "zip" and chr(122) == "z")
+var grown = chr(65)
+for i in range(3) {
+  grown += chr(66 + i)
+}
+check("chr appended", grown == "ABCD" and chr(65) == "A")
+
+// Fields, elements, dict values and optionals.
+let holder = Holder("field")
+let kept = holder.text
+holder.text[0] = "y"
+check("field", holder.text == "yield" and kept == "field")
+var names = ["one", "two"]
+let two = names[1]
+names[1][0] = "T"
+check("element", names[1] == "Two" and two == "two" and names[0] == "one")
+var table: dict<str, str> = {"k": "value"}
+table["k"][0] = "V"
+check("dict value", table["k"] == "Value")
+var maybe: str? = "null?"
+if maybe is str {
+  maybe[4] = "!"
+}
+check("narrowed", maybe == "null!")
+
+// A variable a closure shares.
+var shared = "count"
+let change = func() {
+  shared[0] = "m"
+}
+change()
+check("captured", shared == "mount")
+
+// The empty value changes nothing; a longer one gives its first byte.
+var word = "cat"
+word[0] = ""
+word[1] = "utter"
+check("first byte", word == "cut")
+
+// Comparisons and classes of bytes.
+let text = "a1 B-\t9z\0"
+var letters = 0
+var digits = 0
+var spaces = 0
+var alnum = 0
+var upper = 0
+for c in text {
+  if c.isAlpha() {
+    letters += 1
+  }
+  if c.isDigit() {
+    digits += 1
+  }
+  if c.isSpace() {
+    spaces += 1
+  }
+  if c.isAlnum() {
+    alnum += 1
+  }
+  if c >= "A" and c <= "Z" {
+    upper += 1
+  }
+}
+check("classes", letters == 3 and digits == 2 and spaces == 2 and alnum == 5 and upper == 1)
+for i in range(256) {
+  let c = chr(i)
+  let sameByte = str.fromByte(i)
+  check(
+    "class of ${i}",
+    c.isDigit() == sameByte.isDigit()
+      and c.isAlpha() == sameByte.isAlpha()
+      and c.isAlnum() == sameByte.isAlnum()
+      and c.isSpace() == sameByte.isSpace(),
+  )
+  check("byte ${i}", ord(c) == i and c.len() == 1 and c.byteAt(0) == i and c == sameByte)
+  check("order ${i}", (c < "m") == (i < 109) and (c >= "é"[0]) == (i >= 0xc3))
+}
+check("literals", "x" == "x" and "x" != "y" and "" != "x" and "a" < "b" and not ("b" <= "a"))
+check("lengths", text != "a1 B-" and "a1 B-" != text and text == "a1 B-\t9z\0" and "" == "")
+check("counted", count("mississippi", "s") == 4 and count("mississippi", "ss") == 0)
+check(
+  "match",
+  kind("+-"[1]) == "minus"
+    and kind("ab") == "word"
+    and kind("") == "empty"
+    and kind("+-"[0]) == "plus"
+    and kind("x") == "other",
+)
+
+// The string a loop walks is held: assigning its variable inside does not disturb it.
+var walked = "abc"
+var seen = ""
+for c in walked {
+  if c == "b" {
+    walked = "zzzzzz"
+    continue
+  }
+  walked += "!"
+  seen += c
+}
+check("held", seen == "ac" and walked == "zzzzzz!")
+
+// One-byte strings as elements, keys and results.
+var parts: list<str> = []
+var counts: dict<str, int> = {}
+for c in "banana" {
+  parts.push(c)
+  counts[c] = counts.getOr(c, 0) + 1
+}
+check("elements", "".join(parts) == "banana" and counts["a"] == 3 and counts["b"] == 1)
+parts[0][0] = "f"
+check("element of one byte", parts[0] == "f" and "b" == "banana"[0])
+
+// A loop over bytes() holds the string it started with, and may change its variable.
+var changing = "abc"
+var visited: list<int> = []
+for b in changing.bytes() {
+  if b == 98 {
+    continue
+  }
+  changing = "xyz!"
+  visited.push(b)
+}
+let view = "\xFF\x00".bytes()
+for b in view {
+  visited.push(b)
+}
+for b in "".bytes() {
+  visited.push(b)
+}
+check("bytes()", visited == [97, 99, 255, 0] and changing == "xyz!")
+
+if failures > 0 {
+  exit(1)
+}

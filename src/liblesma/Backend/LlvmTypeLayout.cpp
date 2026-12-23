@@ -665,6 +665,16 @@ auto LlvmTypeLayout::emitArcRefcountInline(llvm::Value* payloadPtr, bool release
 
   // Atomic path
   builder.SetInsertPoint(atomicBlk);
+  {
+    // A static object (a string literal) is not counted across threads: see STATIC_COUNT.
+    auto* seen = builder.CreateLoad(builder.getInt64Ty(), refSlot);
+    seen->setAtomic(llvm::AtomicOrdering::Monotonic);
+    seen->setAlignment(llvm::Align(8));
+    auto* sharedBlk = llvm::BasicBlock::Create(ctx, "arc.shared", parent);
+    builder.CreateCondBr(builder.CreateICmpUGE(seen, builder.getInt64(STATIC_COUNT_FLOOR)), doneBlk,
+                         sharedBlk);
+    builder.SetInsertPoint(sharedBlk);
+  }
   if (release) {
     auto* prev = builder.CreateAtomicRMW(llvm::AtomicRMWInst::Sub, refSlot, one, llvm::MaybeAlign(8),
                                          llvm::AtomicOrdering::Release);
@@ -1012,6 +1022,49 @@ auto LlvmTypeLayout::getOrCreateStrLiteralFn(Type* strClass) -> llvm::Function* 
   builder.CreateRet(res);
   builder.restoreIP(saved);
   return fn;
+}
+
+auto LlvmTypeLayout::getOrCreateStaticStr(const std::string& text, Type* strClass)
+    -> llvm::Constant* {
+  auto [it, isNew] = staticStrings.try_emplace(text, nullptr);
+  if (!isNew) {
+    return it->second;
+  }
+  Type* const cls = TypeUtils::classPointeeOrSelf(strClass);
+  auto* str = llvm::cast<llvm::StructType>(getNominalStructType(cls));
+  auto* header = llvm::cast<llvm::StructType>(getArcHeaderType());
+  std::vector<llvm::Constant*> fields;
+  if (!cls->isClassWithoutVtableSlot()) {
+    fields.push_back(llvm::ConstantPointerNull::get(builder.getPtrTy()));
+  }
+  fields.push_back(builder.CreateGlobalString(text, "str.bytes"));
+  fields.push_back(builder.getInt64(text.size()));
+  auto* object = llvm::ConstantStruct::getAnon(
+      {llvm::ConstantStruct::get(header, {builder.getInt64(STATIC_COUNT),
+                                          llvm::ConstantPointerNull::get(builder.getPtrTy())}),
+       llvm::ConstantStruct::get(str, fields)});
+  // Not constant: retains and releases write its count.
+  auto* global = new llvm::GlobalVariable(mod, object->getType(), false,
+                                          llvm::GlobalValue::PrivateLinkage, object, STATIC_STR_NAME);
+  global->setAlignment(llvm::Align(8));
+  it->second = llvm::ConstantExpr::getInBoundsGetElementPtr(
+      builder.getInt8Ty(), global, builder.getInt64(typeAllocSize(header)));
+  return it->second;
+}
+
+auto LlvmTypeLayout::emitStrOfByte(llvm::Value* byte, Type* strClass) -> llvm::Value* {
+  // LesmaByteStr in the runtime (tools/wasm/kernels.c for WebAssembly): header, object, bytes.
+  std::uint64_t const header = typeAllocSize(getArcHeaderType());
+  std::uint64_t const stride =
+      header + typeAllocSize(getNominalStructType(TypeUtils::classPointeeOrSelf(strClass))) + 8U;
+  auto* table = llvm::cast<llvm::GlobalVariable>(
+      mod.getOrInsertGlobal("__lesma_rt_byte_strings", builder.getInt8Ty()));
+  table->setAlignment(llvm::Align(8));
+  llvm::Value* const index = builder.CreateZExtOrTrunc(byte, builder.getInt64Ty());
+  llvm::Value* const offset =
+      builder.CreateAdd(builder.CreateMul(index, builder.getInt64(stride), "", true, true),
+                        builder.getInt64(header), "", true, true);
+  return builder.CreateGEP(builder.getInt8Ty(), table, offset, "byte.str");
 }
 
 auto LlvmTypeLayout::getOrCreateTypeInfoGlobal(Type* type) -> llvm::GlobalVariable* {

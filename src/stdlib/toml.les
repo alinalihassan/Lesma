@@ -1,0 +1,959 @@
+// TOML 1.0: configuration files of `key = value` lines under `[table]` headers. A document is read
+// as a `Json` value, so what you know of the `json` module (indexing, `asStr()`, `@derive(Json)`
+// classes) works here too.
+//
+//   import toml
+//
+//   let config = try toml.parse("[server]\nhost = \"localhost\"\nports = [80, 443]\n")
+//   print(config["server"]["host"].asStr() ?? "")
+//   print(config["server"]["ports"][1].asInt() ?? 0)
+from json import Json, JsonConvertible, JsonValue
+
+/** Why text is not TOML, or why a value has no TOML text or does not fit a class. */
+export class TomlError impl Error, Display {
+  /** What is wrong, e.g. "expected a value". */
+  var reason: str
+  /** The line and column (from 1) where the text went wrong, else 0. */
+  var line: int = 0
+  var column: int = 0
+
+  func new(reason: str) {
+    self.reason = reason
+  }
+
+  /** The reason, after the line and column when there are any. */
+  func message() -> str {
+    if self.line > 0 {
+      return "line ${self.line}, column ${self.column}: ${self.reason}"
+    }
+    return self.reason
+  }
+
+  func str() -> str {
+    return self.message()
+  }
+}
+
+/**
+ * Parses a TOML document into an object. Dates and times, which JSON has no type for, are strings
+ * ("2026-05-27T07:32:00Z", "07:32:00").
+ */
+export func parse(text: str) throws TomlError -> Json {
+  let parser = Parser(text)
+  try parser.parseDocument()
+  return Json(parser.root.members)
+}
+
+/** Parses a TOML document into a `T` (a `@derive(Json)` class, or one that implements `JsonConvertible`). */
+export func decode<T: JsonConvertible>(text: str) throws TomlError -> T {
+  let document = try parse(text)
+  return try T.fromJson(document) catch e {
+    throw TomlError(e.message())
+  }
+}
+
+/**
+ * The TOML text of an object: its plain values first, then its tables. A member that is `null` is
+ * left out, since TOML has no such value.
+ */
+export func encode(value: Json) throws TomlError -> str {
+  let members = value.value
+  if members is not dict<str, JsonValue> {
+    throw TomlError("a TOML document is an object, not ${value.kind()}")
+  }
+  let writer = Writer()
+  try writer.table("", members)
+  return writer.text
+}
+
+/** The TOML text of a `@derive(Json)` class (or a `JsonConvertible`). */
+export func encode<T: JsonConvertible>(value: T) throws TomlError -> str {
+  return try encode(value.toJson())
+}
+
+/** Reads and parses a TOML file. */
+export func readFile(path: str) throws TomlError -> Json {
+  return try parse(readText(path))
+}
+
+/** Reads a TOML file into a `T` (a `@derive(Json)` class, or one that implements `JsonConvertible`). */
+export func decodeFile<T: JsonConvertible>(path: str) throws TomlError -> T {
+  return try decode<T>(readText(path))
+}
+
+/** Writes an object to a file as TOML. */
+export func writeFile(path: str, value: Json) throws TomlError {
+  try writeText(path, encode(value))
+}
+
+/** Writes a `@derive(Json)` class (or a `JsonConvertible`) to a file as TOML. */
+export func writeFile<T: JsonConvertible>(path: str, value: T) throws TomlError {
+  try writeText(path, encode(value.toJson()))
+}
+
+func readText(path: str) throws TomlError -> str {
+  let text = file(path).text()
+  if text is not str {
+    throw TomlError("cannot read '${path}'")
+  }
+  return text
+}
+
+func writeText(path: str, text: str) throws TomlError {
+  if not file.__tryWrite(path, text) {
+    throw TomlError("cannot write '${path}'")
+  }
+}
+
+// How a table came to be, which decides what may still be added to it.
+enum Origin {
+  // Named on the way to another ([a.b] makes a): a header or dotted keys may still define it.
+  Implied
+  // A [header], or the document itself.
+  Header
+  // Dotted keys (a.b = 1 makes a), which only the lines under the same header may extend.
+  Dotted(int)
+  // [[a]]: each header adds a table to `items`.
+  Items
+}
+
+class Node {
+  var members: dict<str, JsonValue> = {}
+  // The tables among the members, except inline ones, which nothing may add to.
+  var tables: dict<str, Node> = {}
+  var origin: Origin
+  // For [[a]]: the list of its tables, and the last one.
+  var items: list<JsonValue> = []
+  var last: Node? = null
+
+  func new(origin: Origin) {
+    self.origin = origin
+  }
+}
+
+func isBareKeyByte(b: int) -> bool {
+  return b >= 97 and b <= 122 or b >= 65 and b <= 90 or b >= 48 and b <= 57 or b == 45 or b == 95
+}
+
+func isDigit(b: int) -> bool {
+  return b >= 48 and b <= 57
+}
+
+// The digit's value, or -1.
+func digitValue(b: int) -> int {
+  if isDigit(b) {
+    return b - 48
+  }
+  if b >= 97 and b <= 102 {
+    return b - 87
+  }
+  if b >= 65 and b <= 70 {
+    return b - 55
+  }
+  return -1
+}
+
+class Parser {
+  var text: str
+  var at: int = 0
+  var root: Node
+  // The table the lines being read go to, and how many headers there were before it.
+  private var table: Node
+  private var section: int = 0
+
+  func new(text: str) {
+    self.text = text
+    let top = Node(Origin.Header)
+    self.root = top
+    self.table = top
+  }
+
+  // The byte at `at + ahead`, or -1 at the end.
+  private func peek(ahead: int = 0) -> int {
+    return self.text.byteAt(self.at + ahead)
+  }
+
+  private func fail(reason: str, at: int) -> TomlError {
+    let error = TomlError(reason)
+    let before = self.text.slice(0, at)
+    error.line = before.count("\n") + 1
+    error.column = at - ((before.lastIndexOf("\n") ?? -1) + 1) + 1
+    return error
+  }
+
+  func parseDocument() throws TomlError {
+    let bad = invalidUtf8(self.text)
+    if bad >= 0 {
+      throw self.fail("the text is not UTF-8", bad)
+    }
+    if self.text.startsWith("\xEF\xBB\xBF") {
+      self.at = 3
+    }
+    while true {
+      try self.skipLines()
+      let b = self.peek()
+      if b < 0 {
+        return
+      }
+      if b == 91 {
+        try self.parseHeader()
+      } else {
+        try self.parseMember(self.table, self.section)
+      }
+      try self.endLine()
+    }
+  }
+
+  private func skipSpaces() {
+    while self.peek() == 32 or self.peek() == 9 {
+      self.at += 1
+    }
+  }
+
+  // Past a comment, up to the end of its line.
+  private func skipComment() throws TomlError {
+    if self.peek() != 35 {
+      return
+    }
+    while true {
+      let b = self.peek()
+      if b < 0 or b == 10 or b == 13 and self.peek(1) == 10 {
+        return
+      }
+      if b < 32 and b != 9 or b == 127 {
+        throw self.fail("a control character in a comment", self.at)
+      }
+      self.at += 1
+    }
+  }
+
+  // Past one line break, if there is one here.
+  private func skipBreak() -> bool {
+    if self.peek() == 10 {
+      self.at += 1
+      return true
+    }
+    if self.peek() == 13 and self.peek(1) == 10 {
+      self.at += 2
+      return true
+    }
+    return false
+  }
+
+  // Past spaces, comments and line breaks.
+  private func skipLines() throws TomlError {
+    while true {
+      self.skipSpaces()
+      try self.skipComment()
+      if not self.skipBreak() {
+        return
+      }
+    }
+  }
+
+  private func endLine() throws TomlError {
+    self.skipSpaces()
+    try self.skipComment()
+    if self.peek() >= 0 and not self.skipBreak() {
+      throw self.fail("expected the end of the line", self.at)
+    }
+  }
+
+  // [a.b] and [[a.b]]
+  private func parseHeader() throws TomlError {
+    let start = self.at
+    let isItem = self.peek(1) == 91
+    self.at += 1
+    if isItem {
+      self.at += 1
+    }
+    let path = try self.parseKey()
+    if self.peek() != 93 or isItem and self.peek(1) != 93 {
+      throw self.fail("expected ']'", self.at)
+    }
+    self.at += 1
+    if isItem {
+      self.at += 1
+    }
+    self.section += 1
+    var node = self.root
+    for i in range(path.len() - 1) {
+      let child = node.tables.get(path[i])
+      if child is null {
+        node = try self.addTable(node, path[i], Origin.Implied, start)
+      } else {
+        // Inside [[a]], [a.b] is a table of the last item.
+        node = child.last ?? child
+      }
+    }
+    let name = path[path.len() - 1]
+    let known = node.tables.get(name)
+    if known is null {
+      if not isItem {
+        self.table = try self.addTable(node, name, Origin.Header, start)
+        return
+      }
+      let array = try self.addTable(node, name, Origin.Items, start)
+      node.members[name] = array.items
+      self.table = self.addItem(array)
+      return
+    }
+    let existing: Node = known
+    if isItem and existing.origin == Origin.Items {
+      self.table = self.addItem(existing)
+      return
+    }
+    if isItem or existing.origin != Origin.Implied {
+      throw self.fail("'${".".join(path)}' is already defined", start)
+    }
+    existing.origin = Origin.Header
+    self.table = existing
+  }
+
+  private func addItem(array: Node) -> Node {
+    let item = Node(Origin.Header)
+    array.items.push(item.members)
+    array.last = item
+    return item
+  }
+
+  private func addTable(node: Node, name: str, origin: Origin, at: int) throws TomlError -> Node {
+    if node.members.has(name) {
+      throw self.fail("'${name}' is already defined, and not as a table", at)
+    }
+    let made = Node(origin)
+    node.tables[name] = made
+    node.members[name] = made.members
+    return made
+  }
+
+  // a.b = value, into `table`
+  private func parseMember(table: Node, section: int) throws TomlError {
+    let start = self.at
+    let path = try self.parseKey()
+    if self.peek() != 61 {
+      throw self.fail("expected '=' after the key", self.at)
+    }
+    self.at += 1
+    self.skipSpaces()
+    var node = table
+    for i in range(path.len() - 1) {
+      let child = node.tables.get(path[i])
+      if child is null {
+        node = try self.addTable(node, path[i], Origin.Dotted(section), start)
+        continue
+      }
+      node = child
+      if node.origin == Origin.Implied {
+        node.origin = Origin.Dotted(section)
+      } else if node.origin != Origin.Dotted(section) {
+        throw self.fail("'${path[i]}' is already defined", start)
+      }
+    }
+    let name = path[path.len() - 1]
+    if node.members.has(name) {
+      throw self.fail("'${".".join(path)}' is already defined", start)
+    }
+    node.members[name] = try self.parseValue()
+  }
+
+  // A key and its spaces: `a`, `"a b"`, `a . b`
+  private func parseKey() throws TomlError -> list<str> {
+    var path: list<str> = []
+    while true {
+      self.skipSpaces()
+      let b = self.peek()
+      if b == 34 or b == 39 {
+        if self.peek(1) == b and self.peek(2) == b {
+          throw self.fail("a key cannot be a multi-line string", self.at)
+        }
+        path.push(try self.parseString())
+      } else {
+        let start = self.at
+        while isBareKeyByte(self.peek()) {
+          self.at += 1
+        }
+        if self.at == start {
+          throw self.fail("expected a key", start)
+        }
+        path.push(self.text.slice(start, self.at))
+      }
+      self.skipSpaces()
+      if self.peek() != 46 {
+        return path
+      }
+      self.at += 1
+    }
+    return path
+  }
+
+  private func parseValue() throws TomlError -> JsonValue {
+    let b = self.peek()
+    if b == 34 or b == 39 {
+      return try self.parseString()
+    }
+    if b == 91 {
+      return try self.parseArray()
+    }
+    if b == 123 {
+      return try self.parseInlineTable()
+    }
+    return try self.parseWord()
+  }
+
+  private func parseArray() throws TomlError -> JsonValue {
+    var items: list<JsonValue> = []
+    self.at += 1
+    while true {
+      try self.skipLines()
+      if self.peek() == 93 {
+        self.at += 1
+        return items
+      }
+      items.push(try self.parseValue())
+      try self.skipLines()
+      if self.peek() == 44 {
+        self.at += 1
+      } else if self.peek() != 93 {
+        throw self.fail("expected ',' or ']'", self.at)
+      }
+    }
+    return items
+  }
+
+  private func parseInlineTable() throws TomlError -> JsonValue {
+    let table = Node(Origin.Header)
+    self.at += 1
+    self.skipSpaces()
+    if self.peek() == 125 {
+      self.at += 1
+      return table.members
+    }
+    while true {
+      try self.parseMember(table, 0)
+      self.skipSpaces()
+      let b = self.peek()
+      if b != 44 and b != 125 {
+        throw self.fail("expected ',' or '}'", self.at)
+      }
+      self.at += 1
+      if b == 125 {
+        return table.members
+      }
+    }
+    return table.members
+  }
+
+  // "...", '...', and both in three quotes
+  private func parseString() throws TomlError -> str {
+    let start = self.at
+    let quote = self.peek()
+    let isLong = self.peek(1) == quote and self.peek(2) == quote
+    self.at += 1
+    if isLong {
+      self.at += 2
+      self.skipBreak() // one right after the quotes is not part of the text
+    }
+    var out = ""
+    var run = self.at
+    while true {
+      let b = self.peek()
+      if b < 0 or b == 10 and not isLong {
+        throw self.fail("the string is not closed", start)
+      }
+      if b == quote {
+        if not isLong {
+          out += self.text.slice(run, self.at)
+          self.at += 1
+          return out
+        }
+        // Up to two quotes may come right before the three that close it.
+        var quotes = 1
+        while quotes < 5 and self.peek(quotes) == quote {
+          quotes += 1
+        }
+        if quotes >= 3 {
+          out += self.text.slice(run, self.at + quotes - 3)
+          self.at += quotes
+          return out
+        }
+        self.at += quotes
+        continue
+      }
+      if b == 92 and quote == 34 {
+        out += self.text.slice(run, self.at)
+        out += try self.parseEscape(isLong)
+        run = self.at
+        continue
+      }
+      let isBreak = b == 10 or b == 13 and self.peek(1) == 10
+      if (b < 32 or b == 127) and b != 9 and not (isLong and isBreak) {
+        throw self.fail("a control character in a string", self.at)
+      }
+      self.at += 1
+    }
+    return out
+  }
+
+  private func parseEscape(isLong: bool) throws TomlError -> str {
+    let start = self.at
+    let b = self.peek(1)
+    self.at += 2
+    if b == 85 or b == 117 {
+      var digits = 4
+      if b == 85 {
+        digits = 8
+      }
+      var code = 0
+      for _ in range(digits) {
+        let digit = digitValue(self.peek())
+        if digit < 0 {
+          throw self.fail("a Unicode escape has ${digits} hexadecimal digits", start)
+        }
+        code = code * 16 + digit
+        self.at += 1
+      }
+      if code > 0x10FFFF or code >= 0xD800 and code < 0xE000 {
+        throw self.fail("the escape is not a Unicode character", start)
+      }
+      return utf8(code)
+    }
+    if isLong and (b == 32 or b == 9 or b == 10 or b == 13) {
+      // A backslash at the end of a line: the text goes on at the next word.
+      self.at -= 1
+      self.skipSpaces()
+      if not self.skipBreak() {
+        throw self.fail("an unknown escape", start)
+      }
+      while true {
+        self.skipSpaces()
+        if not self.skipBreak() {
+          return ""
+        }
+      }
+    }
+    let at = "btnfr\"\\".indexOf(chr(b & 255))
+    if at is null or b < 0 {
+      throw self.fail("an unknown escape", start)
+    }
+    return "\x08\t\n\x0C\r\"\\"[at]
+  }
+
+  // Everything written without quotes or brackets: numbers, booleans, dates and times.
+  private func parseWord() throws TomlError -> JsonValue {
+    let start = self.at
+    while true {
+      let b = self.peek()
+      let isPart = isBareKeyByte(b) or b == 43 or b == 46 or b == 58
+      // `1979-05-27 07:32:00`: one value with a space in it.
+      let joinsTime = b == 32
+        and self.at - start == 10
+        and self.text.byteAt(start + 4) == 45
+        and isDigit(self.peek(1))
+        and isDigit(self.peek(2))
+        and self.peek(3) == 58
+      if not isPart and not joinsTime {
+        break
+      }
+      self.at += 1
+    }
+    let word = self.text.slice(start, self.at)
+    if word == "" {
+      throw self.fail("expected a value", start)
+    }
+    if word == "true" {
+      return true
+    }
+    if word == "false" {
+      return false
+    }
+    if isDigit(word.byteAt(0))
+      and (word.byteAt(4) == 45 and word.len() >= 10 or word.byteAt(2) == 58) {
+      if not isDateTime(word) {
+        throw self.fail("'${word}' is not a date or time", start)
+      }
+      if word.len() > 10 and word.byteAt(4) == 45 {
+        return word.slice(0, 10) + "T" + word.slice(11).replace("z", "Z")
+      }
+      return word
+    }
+    let number = parseNumber(word)
+    if number is null {
+      throw self.fail("'${word}' is not a value (text needs quotes)", start)
+    }
+    return number
+  }
+}
+
+// Where the first byte that is not part of a UTF-8 character is, or -1.
+func invalidUtf8(text: str) -> int {
+  let bytes = text.bytes()
+  let n = bytes.len()
+  var at = 0
+  while at < n {
+    let first = bytes[at]
+    if first < 0x80 {
+      at += 1
+      continue
+    }
+    // How many bytes follow, and what the first of them may be: not a longer spelling of a
+    // smaller character, a surrogate, nor above U+10FFFF.
+    var following = 0
+    var least = 0x80
+    var most = 0xBF
+    if first >= 0xC2 and first <= 0xDF {
+      following = 1
+    } else if first >= 0xE0 and first <= 0xEF {
+      following = 2
+      if first == 0xE0 {
+        least = 0xA0
+      } else if first == 0xED {
+        most = 0x9F
+      }
+    } else if first >= 0xF0 and first <= 0xF4 {
+      following = 3
+      if first == 0xF0 {
+        least = 0x90
+      } else if first == 0xF4 {
+        most = 0x8F
+      }
+    } else {
+      return at
+    }
+    if at + following >= n {
+      return at
+    }
+    for i in range(1, following + 1) {
+      let b = bytes[at + i]
+      if b < least or b > most {
+        return at
+      }
+      least = 0x80
+      most = 0xBF
+    }
+    at += following + 1
+  }
+  return -1
+}
+
+func utf8(code: int) -> str {
+  if code < 0x80 {
+    return chr(code)
+  }
+  if code < 0x800 {
+    return chr(0xC0 | code >> 6) + chr(0x80 | code & 63)
+  }
+  if code < 0x10000 {
+    return chr(0xE0 | code >> 12) + chr(0x80 | code >> 6 & 63) + chr(0x80 | code & 63)
+  }
+  return chr(0xF0 | code >> 18)
+    + chr(0x80 | code >> 12 & 63)
+    + chr(0x80 | code >> 6 & 63)
+    + chr(0x80 | code & 63)
+}
+
+// The digits of `text` without their underscores, each of which needs a digit on both sides; null
+// when there is anything else in it.
+func plainDigits(text: str, base: int) -> str? {
+  var out = ""
+  var afterDigit = false
+  for b in text.bytes() {
+    if b == 95 {
+      if not afterDigit {
+        return null
+      }
+      afterDigit = false
+      continue
+    }
+    let digit = digitValue(b)
+    if digit < 0 or digit >= base {
+      return null
+    }
+    out += chr(b)
+    afterDigit = true
+  }
+  if not afterDigit {
+    return null
+  }
+  return out
+}
+
+// An integer or a float; null when `word` is neither.
+func parseNumber(word: str) -> JsonValue {
+  var sign = ""
+  var rest = word
+  if word.startsWith("+") or word.startsWith("-") {
+    sign = word[0]
+    rest = word.slice(1)
+  }
+  if rest == "inf" or rest == "nan" {
+    return (sign + rest).parseFloat()
+  }
+  if sign == "" and rest.len() > 2 and rest.startsWith("0") {
+    let base = match rest[1] {
+      "x" => 16
+      "o" => 8
+      "b" => 2
+      _ => 0
+    }
+    if base > 0 {
+      let digits = plainDigits(rest.slice(2), base)
+      if digits is null {
+        return null
+      }
+      return wholeNumber(digits, base, false)
+    }
+  }
+  var exponent = ""
+  var fraction = ""
+  let e = rest.toLower().indexOf("e")
+  if e is not null {
+    var written = rest.slice(e + 1)
+    var exponentSign = ""
+    if written.startsWith("+") or written.startsWith("-") {
+      exponentSign = written[0]
+      written = written.slice(1)
+    }
+    let digits = plainDigits(written, 10)
+    if digits is null {
+      return null
+    }
+    exponent = "e" + exponentSign + digits
+    rest = rest.slice(0, e)
+  }
+  let point = rest.indexOf(".")
+  if point is not null {
+    let digits = plainDigits(rest.slice(point + 1), 10)
+    if digits is null {
+      return null
+    }
+    fraction = "." + digits
+    rest = rest.slice(0, point)
+  }
+  let whole = plainDigits(rest, 10)
+  if whole is null or whole.len() > 1 and whole.startsWith("0") {
+    return null
+  }
+  if exponent == "" and fraction == "" {
+    return wholeNumber(whole, 10, sign == "-")
+  }
+  return (sign + whole + fraction + exponent).parseFloat()
+}
+
+// The integer the digits spell, or null when it does not fit 64 bits. Counted downwards: there is
+// one more negative number than positive ones.
+func wholeNumber(digits: str, base: int, isNegative: bool) -> int? {
+  let least = -9223372036854775807 - 1
+  var value = 0
+  for b in digits.bytes() {
+    let digit = digitValue(b)
+    if value < (least + digit) / base {
+      return null
+    }
+    value = value * base - digit
+  }
+  if isNegative {
+    return value
+  }
+  if value == least {
+    return null
+  }
+  return 0 - value
+}
+
+// Whether every `#` of `shape` is a digit in `text` and every other character is the same.
+func hasShape(text: str, shape: str) -> bool {
+  if text.len() != shape.len() {
+    return false
+  }
+  for i in range(shape.len()) {
+    if shape[i] == "#" {
+      if not text[i].isDigit() {
+        return false
+      }
+    } else if text[i] != shape[i] {
+      return false
+    }
+  }
+  return true
+}
+
+func isTime(text: str) -> bool {
+  let fraction = text.slice(8)
+  return hasShape(text.slice(0, 8), "##:##:##")
+    and text.slice(0, 2).toInt() < 24
+    and text.slice(3, 5).toInt() < 60
+    and text.slice(6, 8).toInt() <= 60
+    and (fraction == "" or fraction.startsWith(".") and fraction.slice(1).isDigit())
+}
+
+func isDateTime(text: str) -> bool {
+  if text.byteAt(2) == 58 {
+    return isTime(text)
+  }
+  if not hasShape(text.slice(0, 10), "####-##-##") {
+    return false
+  }
+  let year = text.slice(0, 4).toInt()
+  let month = text.slice(5, 7).toInt()
+  let day = text.slice(8, 10).toInt()
+  if month < 1 or month > 12 or day < 1 {
+    return false
+  }
+  var days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+  if month == 2 and year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) {
+    days = 29
+  }
+  if day > days {
+    return false
+  }
+  if text.len() == 10 {
+    return true
+  }
+  if not "Tt ".contains(text[10]) {
+    return false
+  }
+  let rest = text.slice(11)
+  if rest.toLower().endsWith("z") {
+    return isTime(rest.slice(0, -1))
+  }
+  let offset = rest.slice(-6)
+  if rest.len() > 8 and (hasShape(offset, "+##:##") or hasShape(offset, "-##:##")) {
+    return isTime(rest.slice(0, -6))
+      and offset.slice(1, 3).toInt() < 24
+      and offset.slice(4, 6).toInt() < 60
+  }
+  return isTime(rest)
+}
+
+class Writer {
+  var text: str = ""
+
+  // Whether every element is an object, which is written as [[name]] tables.
+  private func isTableList(items: list<JsonValue>) -> bool {
+    return items.len() > 0 and items.every(func(item: JsonValue) => item is dict<str, JsonValue>)
+  }
+
+  func table(name: str, members: dict<str, JsonValue>) throws TomlError {
+    for key, value in members {
+      if value is null or value is dict<str, JsonValue> {
+        continue
+      }
+      if value is list<JsonValue> and self.isTableList(value) {
+        continue
+      }
+      self.text += self.key(key) + " = "
+      try self.value(value)
+      self.text += "\n"
+    }
+    for key, value in members {
+      var path = self.key(key)
+      if name != "" {
+        path = "${name}.${path}"
+      }
+      if value is dict<str, JsonValue> {
+        // A table that only holds tables needs no header of its own.
+        let isPlain = value.len() == 0
+          or value
+            .values()
+            .some(func(member: JsonValue) -> bool => member is not dict<str, JsonValue>)
+        if isPlain {
+          self.header("[${path}]")
+        }
+        try self.table(path, value)
+      } else if value is list<JsonValue> and self.isTableList(value) {
+        for item in value {
+          self.header("[[${path}]]")
+          if item is dict<str, JsonValue> {
+            try self.table(path, item)
+          }
+        }
+      }
+    }
+  }
+
+  private func header(text: str) {
+    if self.text != "" {
+      self.text += "\n"
+    }
+    self.text += text
+    self.text += "\n"
+  }
+
+  private func key(name: str) -> str {
+    for b in name.bytes() {
+      if not isBareKeyByte(b) {
+        return quoted(name)
+      }
+    }
+    if name == "" {
+      return "\"\""
+    }
+    return name
+  }
+
+  private func value(value: JsonValue) throws TomlError {
+    if value is str {
+      self.text += quoted(value)
+    } else if value is int {
+      self.text += "${value}"
+    } else if value is float {
+      let written = "${value}"
+      self.text += written
+      if written.isDigit() or written.slice(1).isDigit() {
+        self.text += ".0"
+      }
+    } else if value is bool {
+      self.text += "${value}"
+    } else if value is list<JsonValue> {
+      self.text += "["
+      for i in range(value.len()) {
+        if i > 0 {
+          self.text += ", "
+        }
+        try self.value(value[i])
+      }
+      self.text += "]"
+    } else if value is dict<str, JsonValue> {
+      // Inside an array of other things: { a = 1, b = 2 }
+      self.text += "{"
+      var isFirst = true
+      for key, member in value {
+        if member is null {
+          continue
+        }
+        if not isFirst {
+          self.text += ","
+        }
+        isFirst = false
+        self.text += " " + self.key(key) + " = "
+        try self.value(member)
+      }
+      self.text += " }"
+    } else {
+      throw TomlError("TOML has no null, which an array holds here")
+    }
+  }
+}
+
+func quoted(text: str) -> str {
+  var out = "\""
+  for c in text {
+    let b = ord(c)
+    if c == "\"" or c == "\\" {
+      out += "\\"
+      out += c
+    } else if c == "\n" {
+      out += "\\n"
+    } else if c == "\t" {
+      out += "\\t"
+    } else if c == "\r" {
+      out += "\\r"
+    } else if b < 32 or b == 127 {
+      out += "\\u00" + "0123456789ABCDEF"[b >> 4] + "0123456789ABCDEF"[b & 15]
+    } else {
+      out += c
+    }
+  }
+  return out + "\""
+}

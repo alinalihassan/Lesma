@@ -78,11 +78,20 @@ private:
   /// Immutable locals proven to safely borrow an existing reference for their entire lifetime
   /// (no retain on init, no release on scope exit).
   std::unordered_set<LocalId> borrowedLocals;
+  /// Locals a borrowed one reads from: they keep their value until their scope ends.
+  std::unordered_set<LocalId> lentLocals;
   /// `LocalRef` expressions proven to be the last read of a movable managed local (single read
   /// in their statement, dead on all paths afterward), eligible to become `TakeLocal` at a
   /// `Use::Take` site.
   std::unordered_set<ExprId> lastUseRefs;
   std::uint32_t slotCount = 0;
+
+  /// A string that is part of the program or of the runtime, not made: nothing holds it.
+  static auto isStaticString(const ExprPayload& payload) -> bool {
+    const auto* intrinsic = std::get_if<CallIntrinsic>(&payload);
+    return std::holds_alternative<ConstStr>(payload) ||
+           (intrinsic != nullptr && intrinsic->id == IntrinsicId::StrOfByte);
+  }
 
   auto isManaged(LocalId id) const -> bool {
     return (fn.locals[id].isBoxed || isArcManagedType(fn.locals[id].type)) &&
@@ -110,11 +119,69 @@ private:
     }
   }
 
+  /// For each local, the block that declares it (INVALID_ID for a parameter), and for each block
+  /// the one around it: what \c outlives asks.
+  std::vector<BlockId> declaringBlock;
+  std::vector<BlockId> blockAround;
+
+  auto findScopes() -> void {
+    declaringBlock.assign(fn.locals.size(), INVALID_ID);
+    blockAround.assign(fn.blocks.size(), INVALID_ID);
+    auto visitBlock = [&](auto&& self, BlockId block, BlockId around) -> void {
+      blockAround[block] = around;
+      for (LocalId local : fn.blocks[block].declaredLocals) {
+        declaringBlock[local] = block;
+      }
+      auto visitExpr = [&](auto&& selfExpr, ExprId id) -> void {
+        if (id == INVALID_ID) {
+          return;
+        }
+        if (const auto* inner = std::get_if<BlockExpr>(&fn.exprs[id].payload)) {
+          self(self, inner->block, block);
+        } else if (const auto* check = std::get_if<ErrorCheck>(&fn.exprs[id].payload)) {
+          self(self, check->onError, block);
+        }
+        forEachChildExpr(fn.exprs[id], [&](ExprId child) { selfExpr(selfExpr, child); });
+      };
+      for (StmtId sid : fn.blocks[block].stmts) {
+        forEachStmtChild(
+            fn.stmts[sid], [&](ExprId child) { visitExpr(visitExpr, child); },
+            [&](BlockId child) {
+              if (child != INVALID_ID) {
+                self(self, child, block);
+              }
+            });
+      }
+    };
+    visitBlock(visitBlock, fn.entryBlock, INVALID_ID);
+  }
+
+  /// Whether \p holder is released no earlier than \p borrower's scope ends: its block is the
+  /// borrower's or around it.
+  auto outlives(LocalId holder, LocalId borrower) const -> bool {
+    if (fn.locals[holder].isParam) {
+      return true;
+    }
+    BlockId const declared = declaringBlock[holder];
+    if (declared == INVALID_ID) {
+      return false;
+    }
+    for (BlockId at = declaringBlock[borrower]; at != INVALID_ID; at = blockAround[at]) {
+      if (at == declared) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Find locals initialized once from a borrowed expression whose source storage cannot be
   /// modified or dropped while the local is live: they need neither retain on init nor release on
-  /// scope exit (e.g. `let l = self.left` in quiet traversals, or `__awaited = channelParam` in
-  /// coroutines whose parameters are retained for the frame's lifetime and never reassigned).
+  /// scope exit (e.g. `let l = self.left` in quiet traversals, what a `match` arm binds, or
+  /// `__awaited = channelParam` in coroutines whose parameters are retained for the frame's
+  /// lifetime and never reassigned). The source is a parameter or another local that holds one
+  /// value for its whole life, which then is not moved out of (\c lentLocals).
   auto findBorrowedLocals() -> void {
+    findScopes();
     std::vector<bool> mutated(fn.locals.size(), false);
     std::vector<std::uint32_t> initCount(fn.locals.size(), 0U);
     std::vector<ExprId> initExpr(fn.locals.size(), INVALID_ID);
@@ -138,20 +205,32 @@ private:
         mutated[take->id] = true;
       }
     }
-    // Check if expr is a pure borrow chain rooted at a non-reassigned, non-boxed param (or,
-    // inside a quiet function, through FieldGet/TupleGet/BufferGet from a param, global, or
-    // another already-proven borrowed local).
+    // Check if expr is a pure borrow chain rooted at a non-reassigned, non-boxed param or local
+    // (or, inside a quiet function, through FieldGet/BufferGet from one or from a global). `root`
+    // is the local it ends at, if that one holds the value itself.
+    LocalId borrower = INVALID_ID;
+    LocalId root = INVALID_ID;
     auto isBorrowedChain = [&](auto&& self, ExprId id) -> bool {
       if (id == INVALID_ID) {
         return false;
       }
       const ExprPayload& p = fn.exprs[id].payload;
+      if (isStaticString(p)) {
+        return true;
+      }
       if (const auto* local = std::get_if<LocalRef>(&p)) {
         const Local& loc = fn.locals[local->id];
-        if (loc.isBoxed || loc.isOwnedParam || mutated[local->id]) {
+        if (loc.isBoxed || loc.isOwnedParam || loc.isCaptureEnvSlot || mutated[local->id] ||
+            !outlives(local->id, borrower)) {
           return false;
         }
-        return loc.isParam || borrowedLocals.contains(local->id);
+        if (!loc.isParam && !borrowedLocals.contains(local->id)) {
+          if (initCount[local->id] != 1U) {
+            return false;
+          }
+          root = local->id;
+        }
+        return true;
       }
       if (std::holds_alternative<GlobalRef>(p)) {
         return fn.isQuiet;
@@ -165,14 +244,18 @@ private:
       if (const auto* uwrap = std::get_if<UnionWrap>(&p)) {
         return self(self, uwrap->value);
       }
+      // Parts of the value itself, not of storage something could write.
+      if (const auto* payload = std::get_if<EnumPayload>(&p)) {
+        return self(self, payload->value);
+      }
+      if (const auto* tg = std::get_if<TupleGet>(&p)) {
+        return self(self, tg->tuple);
+      }
       if (!fn.isQuiet) {
         return false;
       }
       if (const auto* fg = std::get_if<FieldGet>(&p)) {
         return self(self, fg->object);
-      }
-      if (const auto* tg = std::get_if<TupleGet>(&p)) {
-        return self(self, tg->tuple);
       }
       if (const auto* ci = std::get_if<CallIntrinsic>(&p)) {
         if ((ci->id == IntrinsicId::BufferGet || ci->id == IntrinsicId::BufferGetUnchecked) &&
@@ -197,8 +280,13 @@ private:
         if (mutated[lid] || initCount[lid] != 1U) {
           continue;
         }
-        if (isBorrowedChain(isBorrowedChain, initExpr[lid])) {
+        borrower = lid;
+        root = INVALID_ID;
+        if (!lentLocals.contains(lid) && isBorrowedChain(isBorrowedChain, initExpr[lid])) {
           borrowedLocals.insert(lid);
+          if (root != INVALID_ID) {
+            lentLocals.insert(root);
+          }
           changed = true;
         }
       }
@@ -217,7 +305,7 @@ private:
     for (LocalId id = fn.paramCount; id < numLocals; ++id) {
       const Local& loc = fn.locals[id];
       if (!loc.isBoxed && !loc.isCaptureEnvSlot && isArcManagedType(loc.type) &&
-          !borrowedLocals.contains(id)) {
+          !borrowedLocals.contains(id) && !lentLocals.contains(id)) {
         movable[id] = true;
         anyMovable = true;
       }
@@ -693,15 +781,17 @@ private:
     std::visit(
         [&](auto& p) {
           using T = std::decay_t<decltype(p)>;
-          if constexpr (std::is_same_v<T, ConstStr> || std::is_same_v<T, AllocClass> ||
-                        std::is_same_v<T, TakeLocal> || std::is_same_v<T, Retain>) {
+          if constexpr (std::is_same_v<T, AllocClass> || std::is_same_v<T, TakeLocal> ||
+                        std::is_same_v<T, Retain>) {
             owned();
           } else if constexpr (std::is_same_v<T, LocalRef>) {
             if (fn.locals[p.id].isOwnedParam) {
               owned();
             }
-          } else if constexpr (std::is_same_v<T, FuncRef> || std::is_same_v<T, ConstNull>) {
-            ownership = Ownership::None; // no environment, no object: nothing to count
+          } else if constexpr (std::is_same_v<T, FuncRef> || std::is_same_v<T, ConstNull> ||
+                               std::is_same_v<T, ConstStr>) {
+            // No environment, no object, or a static one (a literal): nothing to count.
+            ownership = Ownership::None;
           } else if constexpr (std::is_same_v<T, FieldGet> || std::is_same_v<T, AddrOfField>) {
             p.object = use(p.object, Use::Borrow);
           } else if constexpr (std::is_same_v<T, TupleGet>) {
@@ -836,6 +926,8 @@ private:
             }
             if (intrinsicResultIsOwned(p.id)) {
               owned();
+            } else if (p.id == IntrinsicId::StrOfByte) {
+              ownership = Ownership::None; // a static object
             }
           } else if constexpr (std::is_same_v<T, FormatToStr>) {
             p.value = use(p.value, Use::Borrow);
